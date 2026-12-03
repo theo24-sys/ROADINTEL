@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 from collections import Counter
 from dataclasses import dataclass
@@ -17,6 +16,7 @@ from openpyxl.utils.datetime import from_excel
 from openpyxl.utils.exceptions import InvalidFileException
 
 from roadintel import __version__
+from roadintel.adapters._common import normalize_acquisition_time, sha256_file
 
 
 DATASET_IDENTIFIER = "8288bf4a-1ec3-454d-a201-3b7e4c623063"
@@ -48,14 +48,6 @@ class HdxAccidentResult:
     rejected_record_count: int
     ignored_blank_row_count: int
     staging_directory: Path
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source_file:
-        for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _parse_source_date(value: Any, workbook_epoch: datetime) -> date | None:
@@ -105,23 +97,6 @@ def _write_csv(
         writer.writerows(rows)
 
 
-def _normalize_acquisition_time(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = value.strip()
-    if normalized.endswith(("Z", "z")):
-        normalized = normalized[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError as error:
-        raise ValueError(
-            "acquisition timestamp must be a valid ISO-8601 datetime"
-        ) from error
-    if parsed.tzinfo is None:
-        raise ValueError("acquisition timestamp must include a timezone")
-    return parsed.astimezone(timezone.utc).isoformat()
-
-
 def stage_hdx_kenya_accidents(
     input_path: Path,
     output_root: Path,
@@ -135,9 +110,9 @@ def stage_hdx_kenya_accidents(
     if input_path.suffix.casefold() != ".xlsx":
         raise HdxWorkbookError("The verified HDX source format is an .xlsx workbook")
 
-    acquisition_time = _normalize_acquisition_time(acquisition_timestamp_utc)
+    acquisition_time = normalize_acquisition_time(acquisition_timestamp_utc)
     ingested_at = datetime.now(timezone.utc)
-    source_hash = _sha256_file(input_path)
+    source_hash = sha256_file(input_path)
     run_id = f"{ingested_at.strftime('%Y%m%dT%H%M%S%fZ')}_{source_hash[:12]}"
 
     try:

@@ -12,9 +12,10 @@ ROADINTEL is a portfolio project for reproducible road-safety data engineering i
 - Curated CSV, quarantined CSV, and JSON run manifest.
 - A retrying World Bank API adapter with complete-page validation, response provenance, and a transactional PostgreSQL loader.
 - A privacy-minimized HDX workbook adapter that reports source-row coverage by year without retaining direct identifiers or raw incident details.
+- An aggregate-only adapter for the approved World Bank Kenya crash microdata CSVs; it writes annual source-row counts and aggregate validation metadata, never event rows.
 - A bounded OpenStreetMap road-way adapter and verified, transactional PostGIS loader with ODbL attribution.
 - A separate NASA POWER daily weather adapter for explicit points and date ranges; weather remains environmental context, not crash-risk evidence.
-- No event-level crash source is integrated. The archived HDX workbook lacks coordinates and a verified stable source ID, and its workbook dates conflict with catalog coverage metadata; the World Bank microdata request remains pending.
+- No event-level crash source is loaded into ROADINTEL. The archived HDX workbook lacks a verified stable source ID and has dates that conflict with catalog coverage metadata. The World Bank microdata access request is approved, but its licensed terms restrict use to the approved scope and aggregated outputs.
 
 The crash CSV flow processes reported records only. It does not estimate actual crash incidence, exposure-adjusted risk, causation, or future accident probability.
 
@@ -22,7 +23,7 @@ The crash CSV flow processes reported records only. It does not estimate actual 
 
 | Domain | Record level | Status |
 |---|---|---|
-| Crash events | Individual reported crash records with event dates and locations | No event-level source integrated; HDX is limited to annual row-coverage summaries, while World Bank access is pending |
+| Crash events | Source-reported records with dates and locations | World Bank source is licensed; ROADINTEL retains only annual source-row aggregates, while HDX remains a separate annual coverage profile |
 | National indicators | Annual country-level road mortality observations | World Bank adapter and PostgreSQL loader implemented; these are not individual crashes |
 | Geospatial/environmental context | Road geometry and daily gridded-weather observations | Bounded OSM adapter/loader and separate NASA POWER adapter; neither is joined to crash events |
 
@@ -30,7 +31,7 @@ These domains must not be joined by treating a national annual rate as a crash e
 
 ```mermaid
 flowchart LR
-  crash["Crash CSV<br/>(synthetic only; licensed source pending)"] --> crashpipe["Existing CSV validation pipeline"]
+  crash["Synthetic demonstration CSV"] --> crashpipe["Existing CSV validation pipeline"]
   hdx["HDX archived XLSX<br/>(public CC BY metadata)"] --> hdxprofile["Validate COUNTY and date only<br/>exclude names and narratives"]
   hdxprofile --> hdxstage["Annual source-row counts<br/>not crash counts"]
   wb["World Bank Indicators API<br/>SH.STA.TRAF.P5"] --> wbraw["Raw response bundle"]
@@ -46,10 +47,39 @@ flowchart LR
   nasavalidate --> nasastage["Weather-context staging CSV"]
   nasastage -. "context only; no crash join" .-> future
   hdxstage -. "coverage profile only" .-> future
-  wbdb -. "no crash-event join" .-> future["Analytics blocked until authorized crash data and valid study design"]
+  wbdb -. "no crash-event join" .-> future["Analytics blocked until permitted event-level data and valid study design"]
   osmdb -. "no crash-event join" .-> future
   crashpipe -. "synthetic fixtures only" .-> future
+  wbcrash["World Bank licensed CSV<br/>manualcode / algorithmcode"] --> wbprofile["Validate date, ID and coordinate fields<br/>in memory; no row-level output"]
+  wbprofile --> wbcoverage["Annual source-row counts<br/>not verified crash/fatality counts"]
+  wbcoverage -. "no external joins" .-> future
 ```
+
+## Licensed World Bank crash source: aggregate coverage only
+
+The World Bank Microdata Library request is approved. The two supplied local files, `ma3route_crashes_manualcode.csv` and `ma3route_crashes_algorithmcode.csv`, share this verified CSV header:
+
+`crash_id`, `crash_datetime`, `crash_date`, `latitude`, `longitude`, `n_crash_reports`, `contains_fatality_words`, `contains_pedestrian_words`, `contains_matatu_words`, `contains_motorcycle_words`.
+
+The supplied documentation describes the manual variant as manually coded/geolocated crashes from July 2017 through July 2018 and the algorithm variant as automatically coded/geolocated crashes from August 2012 through July 2023. It says `crash_id` is a unique crash ID; crash dates/times come from the first reporting tweet; locations are geocoded from tweet text; and reports within 500 m and 4 hours are clustered into an individual crash. `n_crash_reports` is the number of tweets in a cluster. The four `contains_*_words` fields indicate specified words in tweets, not verified injury or severity classifications. The documentation warns that the algorithm can misclassify crashes and locations. Timestamp timezone and coordinate reference are not specified.
+
+The adapter checks non-empty and duplicate IDs in memory, parses and cross-checks the two date fields without timezone conversion, and validates coordinates against global numeric latitude/longitude ranges without asserting a CRS. It writes only annual source-row counts and aggregate validation counts. It does not write IDs, coordinates, timestamps, row-level rejections, raw copies, or a database load; it does not join the microdata with OSM, weather, indicators, or any other dataset.
+
+Keep both licensed source CSVs outside the repository. Run each file independently from the project root:
+
+```powershell
+.\.venv\Scripts\python.exe -m roadintel.cli worldbank-kenya-crash-coverage path\to\ma3route_crashes_algorithmcode.csv --variant algorithmcode
+.\.venv\Scripts\python.exe -m roadintel.cli worldbank-kenya-crash-coverage path\to\ma3route_crashes_manualcode.csv --variant manualcode
+```
+
+By default, the aggregate-only outputs are written under `data\staging\worldbank_kenya_crash_coverage\`; this path is Git-ignored. These are counts of valid source CSV rows, not verified crash, victim, fatality, or unique-incident counts. Follow the approved research scope and Microdata Library terms; access approval is not permission to redistribute the source files.
+
+The catalog requests citation of both the dataset and its related paper:
+
+- Milusheva, S. (2024). *Road Traffic Crashes 2012-2023* [Dataset]. World Bank, Development Data Group. [https://doi.org/10.48529/ZJMW-PJ61](https://doi.org/10.48529/ZJMW-PJ61)
+- Milusheva, S., Marty, R., Bedoya, G., Williams, S., Resor, E., et al. (2021). “Applying machine learning and geolocation techniques to social media data (Twitter) to develop a resource for urban planning.” *PLOS ONE*, 16(2), e0244317. [https://doi.org/10.1371/journal.pone.0244317](https://doi.org/10.1371/journal.pone.0244317)
+
+See the [dataset investigation report](docs/worldbank_dataset_investigation.md) and [data dictionary](docs/data_dictionary.md) for verified columns, the aggregate-only design, and unresolved variable definitions.
 
 ## Public HDX workbook: coverage profile only
 
@@ -62,19 +92,6 @@ ROADINTEL therefore does not load it as crash-event data. The adapter validates 
 ```
 
 The counts are dataset-row coverage statistics—not crash, victim, or fatality totals. See the [HDX investigation report](docs/hdx_dataset_investigation.md) for workbook headers, date coverage, attribution, privacy handling, and unresolved limitations.
-
-## Crash microdata access
-
-The candidate source is the [World Bank Microdata Library study](https://microdata.worldbank.org/index.php/catalog/6249), reference `KEN_2012-2023_RTC_v01_M`, DOI [10.48529/ZJMW-PJ61](https://doi.org/10.48529/ZJMW-PJ61). Its metadata describes crowdsourced Ma3Route crash reports for Kenya, with coverage primarily in Nairobi, from August 2012 to July 2023.
-
-The catalog's **Get Microdata** route requires login to request access to licensed data. The publicly visible record does not identify a specific redistribution license, source data filename, data-file format, or exact variable names. Its PDF, DDI/XML, and JSON links describe metadata formats; they do not establish the microdata file format. Therefore ROADINTEL does not yet include a crash-microdata adapter or claim a verified column mapping. Do not ingest or redistribute the restricted file until access and its exact terms are confirmed.
-
-See the [dataset investigation report](docs/worldbank_dataset_investigation.md) for verified metadata, citations, and unresolved items. A synthetic manifest example is available at [examples/manifests/synthetic-fixture.json](examples/manifests/synthetic-fixture.json); it does not represent the World Bank dataset.
-
-The catalog requests citation of both the dataset and its related paper:
-
-- Milusheva, S. (2024). *Road Traffic Crashes 2012-2023* [Dataset]. World Bank, Development Data Group. [https://doi.org/10.48529/ZJMW-PJ61](https://doi.org/10.48529/ZJMW-PJ61)
-- Milusheva, S., Marty, R., Bedoya, G., Williams, S., Resor, E., et al. (2021). “Applying machine learning and geolocation techniques to social media data (Twitter) to develop a resource for urban planning.” *PLOS ONE*, 16(2), e0244317. [https://doi.org/10.1371/journal.pone.0244317](https://doi.org/10.1371/journal.pone.0244317)
 
 ## National road-mortality indicator
 
@@ -152,7 +169,7 @@ OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/
 
 ## Analytics readiness
 
-Integrated hotspot or segment-risk analytics remain blocked. The national mortality series has no event locations, OSM is a road snapshot rather than crash/exposure history, and the HDX workbook has neither coordinates nor a verified stable record identifier and is inconsistent with its catalog coverage dates. The authorized World Bank crash microdata, its actual schema, and its redistribution terms are still unavailable. See [analytics readiness](docs/analytics_readiness.md) for appropriate next gates and analyses that can be supported now.
+Integrated hotspot or segment-risk analytics remain blocked. The national mortality series has no event locations, OSM is a road snapshot rather than crash/exposure history, and the HDX workbook has no verified stable record identifier and conflicts with its catalog coverage dates. The World Bank source is accessible under licensed terms, but ROADINTEL processes it only into annual aggregates and makes no external joins. Its variable definitions and any broader analytical permissions remain unverified. See [analytics readiness](docs/analytics_readiness.md) for current limits and next gates.
 
 ## Run locally
 
@@ -216,13 +233,13 @@ docker compose up -d
 
 The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; both database loaders use the `ROADINTEL_DATABASE_URL` environment variable. Set it in PowerShell and load completed manifests with `load-worldbank-indicator` or `load-osm-roads`. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
 
-To confirm the PostGIS service is ready, run `docker compose ps` and wait for `healthy`. Then validate one real staged OSM run using the loader command above. This environment has no Docker, PostgreSQL service, `psql`, or `pg_isready`; therefore a live database load has not been run here. The loader's transaction and integrity behavior is covered by unit tests, but a real service check remains outstanding.
+To confirm the PostGIS service is ready, run `docker compose ps` and wait for `healthy`. The local PostGIS 3.4.3 service has been started and its staging tables verified. The World Bank indicator adapter fetched 66 public observations and its loader was verified against this database: 66 rows loaded, including 46 null observations, and a repeated load was idempotent. The OSM loader was exercised against the live database with a temporary synthetic Overpass-shaped fixture: geometry was stored as an SRID 4326 LineString and reloading the same manifest was idempotent. The temporary OSM row and fixture files were removed. This validates the OSM database path, not acquisition or loading of authentic OSM data; public Overpass endpoints did not return a usable response during this run.
 
 Stop the service with `docker compose down`. To preserve its local database volume, do not add `-v`.
 
 ## Remaining gates
 
-1. Validate OSM and World Bank loads against a running local PostgreSQL/PostGIS service.
+1. Complete a live OSM load from an authentic extract against local PostgreSQL/PostGIS.
 2. Obtain authorized event-level crash data with its actual schema, data dictionary, and use/dissemination terms.
 3. Define integrated analytics only after suitable event data, coverage, exposure, and evaluation criteria are established.
 4. Add a focused dashboard only after the pipelines and analytical limits are clear. A dashboard and integrated crash-risk analysis are intentionally not implemented yet.

@@ -17,6 +17,10 @@ from roadintel.adapters.openstreetmap_roads import (
 from roadintel.adapters.world_bank_indicator import (
     fetch_kenya_road_mortality_indicator,
 )
+from roadintel.adapters.worldbank_kenya_crash_coverage import (
+    SOURCE_VARIANTS,
+    summarize_worldbank_kenya_crashes,
+)
 from roadintel.loaders.world_bank_indicator import (
     PostgresLoadError,
     load_indicator_manifest,
@@ -90,6 +94,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="root directory for staging outputs (default: data)",
     )
     hdx_parser.add_argument(
+        "--acquired-at-utc",
+        help="optional ISO-8601 acquisition timestamp with timezone",
+    )
+
+    crash_coverage_parser = subparsers.add_parser(
+        "worldbank-kenya-crash-coverage",
+        help="create aggregate-only coverage from licensed World Bank crash CSVs",
+    )
+    crash_coverage_parser.add_argument(
+        "input",
+        type=Path,
+        help="path to a locally stored licensed source CSV",
+    )
+    crash_coverage_parser.add_argument(
+        "--variant",
+        choices=SOURCE_VARIANTS,
+        required=True,
+        help="source file variant; each file is processed independently",
+    )
+    crash_coverage_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("data"),
+        help="root directory for aggregate staging outputs (default: data)",
+    )
+    crash_coverage_parser.add_argument(
         "--acquired-at-utc",
         help="optional ISO-8601 acquisition timestamp with timezone",
     )
@@ -215,6 +245,13 @@ def main() -> int:
                 timeout=args.timeout,
                 max_retries=args.retries,
             )
+        elif args.command == "worldbank-kenya-crash-coverage":
+            result = summarize_worldbank_kenya_crashes(
+                args.input,
+                args.output_dir,
+                args.variant,
+                acquisition_timestamp_utc=args.acquired_at_utc,
+            )
         else:
             result = stage_hdx_kenya_accidents(
                 args.input,
@@ -257,6 +294,13 @@ def main() -> int:
             f"{result.rejected_record_count} rejected"
         )
         print(f"Staging outputs: {result.staging_directory}")
+    elif args.command == "worldbank-kenya-crash-coverage":
+        print(
+            f"Source rows: {result.input_record_count} input, "
+            f"{result.accepted_record_count} accepted, "
+            f"{result.rejected_record_count} rejected"
+        )
+        print(f"Aggregate outputs: {result.staging_directory}")
     else:
         print(
             f"Workbook rows: {result.input_record_count} input, "

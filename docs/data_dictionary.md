@@ -2,6 +2,24 @@
 
 ROADINTEL keeps event-level crashes, country-level indicators, and geospatial/environmental context in separate adapters and outputs; where implemented, database staging tables remain domain-specific.
 
+## Licensed World Bank crash-source coverage
+
+Source: [World Bank Microdata Library study `KEN_2012-2023_RTC_v01_M`](https://microdata.worldbank.org/index.php/catalog/6249), DOI [10.48529/ZJMW-PJ61](https://doi.org/10.48529/ZJMW-PJ61). The user reports that access is approved. The two licensed CSV variants are processed separately, and the raw source files are not copied into ROADINTEL.
+
+The verified input headers are `crash_id`, `crash_datetime`, `crash_date`, `latitude`, `longitude`, `n_crash_reports`, `contains_fatality_words`, `contains_pedestrian_words`, `contains_matatu_words`, and `contains_motorcycle_words`. The supplied PDF describes `manualcode` as manual coding/geolocation from July 2017 through July 2018 and `algorithmcode` as algorithmic coding/geolocation from August 2012 through July 2023. It says `crash_id` is a unique crash ID; the date/time comes from the first tweet reporting a crash; reports within 500 metres and four hours are clustered; and `n_crash_reports` is the number of tweets in a cluster. The PDF explicitly warns the algorithm can misclassify crashes and locations.
+
+The keyword flags record word presence: fatality terms are `dead`, `died`, `body`, `killed`, or `fatal`; pedestrian is `pedestrian`; matatu is `matatu`; and motorcycle terms are `boda`, `motorcycle`, or `motor cycle`. They do not establish verified casualties, severity, or vehicle involvement. The PDF does not specify the timestamp timezone or coordinate reference system. The adapter does not infer either.
+
+The adapter writes only yearly source-row counts:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `source_variant` | text | Explicit input choice, `manualcode` or `algorithmcode`; files are not linked or compared |
+| `observation_year` | integer | Year parsed from `crash_date` after checking its calendar date agrees with `crash_datetime` |
+| `source_record_count` | integer | Accepted input CSV rows for that year; not verified crashes, victims, fatalities, or unique incidents |
+
+The run manifest records file hash, source variant, schema/pipeline versions, acquisition and ingestion timestamps, aggregate accepted/rejected counts, and aggregate rejection-reason counts. Source IDs are checked for duplicates in memory only. Neither IDs, coordinates, timestamps, row-level rejections, nor raw records are written. There is no database loader or external dataset join for this licensed source.
+
 ## HDX source-row coverage profile
 
 Source: the archived [HDX Kenya Road Accidents database](https://data.humdata.org/dataset/kenya-road-accidents-database), resource `kenya-accidents-database.xlsx`. HDX metadata identifies NTSA as the source and lists CC BY. The workbook contains direct identifiers and free-text incident details, so ROADINTEL does not preserve the raw workbook or row-level contents. The adapter writes `year_counts.csv` and `rejected.csv`; invalid rows are identified only by sheet and row number.
@@ -103,7 +121,7 @@ HTTP status, an allowlist of non-sensitive response headers, attempt history, at
 
 | Domain | PostgreSQL staging target | Integration status |
 |---|---|---|
-| Crash events | Existing crash/fact schema; no real source loaded | Blocked pending usable event-level records with verified schema and terms; HDX output is only source-row coverage |
+| Crash events | No licensed crash rows are loaded | World Bank licensed files produce yearly source-row aggregates only; HDX remains a separate coverage profile |
 | National indicators | `stg_world_bank_national_indicator` | Loader implemented; annual aggregates remain separate from events |
 | Geospatial context | `stg_osm_road_segment` | Bounded OSM adapter and transactional loader implemented |
 | Environmental context | CSV staging only | NASA POWER daily adapter implemented; no database loader; separate from crash events |
