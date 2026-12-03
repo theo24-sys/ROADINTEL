@@ -185,6 +185,16 @@ class WorldBankKenyaCrashCoverageTests(unittest.TestCase):
         self.assertFalse(manifest["source_file_copied_to_output"])
         self.assertFalse(manifest["source_row_level_data_written"])
         self.assertFalse(manifest["source_identifiers_written"])
+        aggregate_path = result.staging_directory / "year_counts.csv"
+        self.assertEqual(
+            manifest["output_file_size_bytes"],
+            aggregate_path.stat().st_size,
+        )
+        self.assertEqual(
+            manifest["output_file_sha256"],
+            hashlib.sha256(aggregate_path.read_bytes()).hexdigest(),
+        )
+        self.assertIn("only the aggregate output may be loaded separately", manifest["aggregation_policy"])
         self.assertEqual(
             {path.name for path in result.staging_directory.iterdir()},
             {"year_counts.csv", "manifest.json"},

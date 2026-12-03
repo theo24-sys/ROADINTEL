@@ -26,6 +26,9 @@ from roadintel.loaders.world_bank_indicator import (
     load_indicator_manifest,
 )
 from roadintel.loaders.openstreetmap_roads import load_osm_manifest
+from roadintel.loaders.worldbank_kenya_crash_coverage import (
+    load_crash_coverage_manifest,
+)
 from roadintel.pipeline import run_pipeline
 
 
@@ -80,6 +83,16 @@ def build_parser() -> argparse.ArgumentParser:
         "manifest",
         type=Path,
         help="path to the indicator run manifest",
+    )
+
+    crash_coverage_load_parser = subparsers.add_parser(
+        "load-worldbank-kenya-crash-coverage",
+        help="transactionally load annual aggregate counts into PostgreSQL",
+    )
+    crash_coverage_load_parser.add_argument(
+        "manifest",
+        type=Path,
+        help="path to an aggregate-only crash-coverage manifest",
     )
 
     hdx_parser = subparsers.add_parser(
@@ -227,6 +240,16 @@ def main() -> int:
                     "Set ROADINTEL_DATABASE_URL to your PostgreSQL connection string"
                 )
             result = load_indicator_manifest(args.manifest, connection_string)
+        elif args.command == "load-worldbank-kenya-crash-coverage":
+            connection_string = os.environ.get("ROADINTEL_DATABASE_URL")
+            if not connection_string:
+                raise ValueError(
+                    "Set ROADINTEL_DATABASE_URL to your PostgreSQL connection string"
+                )
+            result = load_crash_coverage_manifest(
+                args.manifest,
+                connection_string,
+            )
         elif args.command == "openstreetmap-roads":
             result = fetch_osm_roads(
                 args.bbox,
@@ -285,6 +308,8 @@ def main() -> int:
         print(f"Staging outputs: {result.staging_directory}")
     elif args.command == "load-worldbank-indicator":
         print(f"Rows upserted: {result.rows_upserted}")
+    elif args.command == "load-worldbank-kenya-crash-coverage":
+        print(f"Aggregate rows upserted: {result.rows_upserted}")
     elif args.command == "load-osm-roads":
         print(f"Rows upserted: {result.rows_upserted}")
     elif args.command == "openstreetmap-roads":

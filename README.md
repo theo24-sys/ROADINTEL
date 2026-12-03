@@ -12,7 +12,7 @@ ROADINTEL is a portfolio project for reproducible road-safety data engineering i
 - Curated CSV, quarantined CSV, and JSON run manifest.
 - A retrying World Bank API adapter with complete-page validation, response provenance, and a transactional PostgreSQL loader.
 - A privacy-minimized HDX workbook adapter that reports source-row coverage by year without retaining direct identifiers or raw incident details.
-- An aggregate-only adapter for the approved World Bank Kenya crash microdata CSVs; it writes annual source-row counts and aggregate validation metadata, never event rows.
+- An aggregate-only adapter and PostgreSQL loader for the approved World Bank Kenya crash microdata CSVs; it writes annual source-row counts to a separate table, never event rows.
 - A bounded OpenStreetMap road-way adapter and verified, transactional PostGIS loader with ODbL attribution.
 - A separate NASA POWER daily weather adapter for explicit points and date ranges; weather remains environmental context, not crash-risk evidence.
 - No event-level crash source is loaded into ROADINTEL. The archived HDX workbook lacks a verified stable source ID and has dates that conflict with catalog coverage metadata. The World Bank microdata access request is approved, but its licensed terms restrict use to the approved scope and aggregated outputs.
@@ -52,7 +52,11 @@ flowchart LR
   crashpipe -. "synthetic fixtures only" .-> future
   wbcrash["World Bank licensed CSV<br/>manualcode / algorithmcode"] --> wbprofile["Validate date, ID and coordinate fields<br/>in memory; no row-level output"]
   wbprofile --> wbcoverage["Annual source-row counts<br/>not verified crash/fatality counts"]
-  wbcoverage -. "no external joins" .-> future
+  wbcoverage --> wbcoveragedb["PostgreSQL<br/>stg_worldbank_kenya_crash_coverage"]
+  wbcoveragedb -. "no external joins" .-> future
+  wbcoveragedb --> coverageMart["dbt annual source-row coverage view"]
+  wbdb --> indicatorMart["dbt national-indicator view"]
+  osmdb --> osmMart["dbt road-network view"]
 ```
 
 ## Licensed World Bank crash source: aggregate coverage only
@@ -63,7 +67,7 @@ The World Bank Microdata Library request is approved. The two supplied local fil
 
 The supplied documentation describes the manual variant as manually coded/geolocated crashes from July 2017 through July 2018 and the algorithm variant as automatically coded/geolocated crashes from August 2012 through July 2023. It says `crash_id` is a unique crash ID; crash dates/times come from the first reporting tweet; locations are geocoded from tweet text; and reports within 500 m and 4 hours are clustered into an individual crash. `n_crash_reports` is the number of tweets in a cluster. The four `contains_*_words` fields indicate specified words in tweets, not verified injury or severity classifications. The documentation warns that the algorithm can misclassify crashes and locations. Timestamp timezone and coordinate reference are not specified.
 
-The adapter checks non-empty and duplicate IDs in memory, parses and cross-checks the two date fields without timezone conversion, and validates coordinates against global numeric latitude/longitude ranges without asserting a CRS. It writes only annual source-row counts and aggregate validation counts. It does not write IDs, coordinates, timestamps, row-level rejections, raw copies, or a database load; it does not join the microdata with OSM, weather, indicators, or any other dataset.
+The adapter checks non-empty and duplicate IDs in memory, parses and cross-checks the two date fields without timezone conversion, and validates coordinates against global numeric latitude/longitude ranges without asserting a CRS. It writes only annual source-row counts and aggregate validation counts. It does not write IDs, coordinates, timestamps, row-level rejections, or raw copies. A separate loader can place only the annual counts and file provenance in `stg_worldbank_kenya_crash_coverage`; it does not load source records or join this table to OSM, weather, indicators, or any other dataset.
 
 Keep both licensed source CSVs outside the repository. Run each file independently from the project root:
 
@@ -72,7 +76,13 @@ Keep both licensed source CSVs outside the repository. Run each file independent
 .\.venv\Scripts\python.exe -m roadintel.cli worldbank-kenya-crash-coverage path\to\ma3route_crashes_manualcode.csv --variant manualcode
 ```
 
-By default, the aggregate-only outputs are written under `data\staging\worldbank_kenya_crash_coverage\`; this path is Git-ignored. These are counts of valid source CSV rows, not verified crash, victim, fatality, or unique-incident counts. Follow the approved research scope and Microdata Library terms; access approval is not permission to redistribute the source files.
+By default, the aggregate-only outputs are written under `data\staging\worldbank_kenya_crash_coverage\`; this path is Git-ignored. These are counts of valid source CSV rows, not verified crash, victim, fatality, or unique-incident counts. To load one run's yearly counts into the separate aggregate-only PostgreSQL table, set `ROADINTEL_DATABASE_URL` and run:
+
+```powershell
+.\.venv\Scripts\python.exe -m roadintel.cli load-worldbank-kenya-crash-coverage data\staging\worldbank_kenya_crash_coverage\YOUR_RUN_ID\manifest.json
+```
+
+The loader verifies the manifest, exact aggregate CSV hash, variant, years, and count reconciliation before its transaction. Repeating the same load is idempotent. Follow the approved research scope and Microdata Library terms; access approval is not permission to redistribute the source files or to link them with other datasets.
 
 The catalog requests citation of both the dataset and its related paper:
 
@@ -133,7 +143,7 @@ $env:ROADINTEL_DATABASE_URL = "postgresql://roadintel:<URL-encoded-password>@loc
 .\.venv\Scripts\python.exe -m roadintel.cli load-worldbank-indicator data\staging\worldbank_indicators\YOUR_RUN_ID\manifest.json
 ```
 
-Apply `sql\init.sql` to an existing database if its volume was initialized before the indicator table was added. The database loader has mocked transaction/upsert tests; a live PostgreSQL integration test requires a running PostgreSQL/PostGIS service.
+Apply `sql\init.sql` to an existing database if its volume was initialized before the indicator or licensed-coverage aggregate table was added. The database loaders have mocked transaction/upsert tests and live PostgreSQL checks are documented below.
 
 ## OpenStreetMap road-network staging
 
@@ -164,6 +174,50 @@ Example request (choose an appropriate location and period):
 ```
 
 The results are a separate environmental-context series, not crash records or evidence of causation or segment risk. Do not join the daily series to crashes until event data, spatial/temporal coverage, and a defensible evaluation design are available. See the [NASA POWER API documentation](https://power.larc.nasa.gov/docs/services/api/) and [parameter dictionary](https://power.larc.nasa.gov/parameters/) for source details and units. Follow NASA POWER attribution and data-use guidance; ROADINTEL does not grant rights to the external data.
+
+## Warehouse models and orchestration
+
+M5 uses dbt to create three separate view models in `public_roadintel_marts`:
+
+- `crash_source_coverage_yearly` from the aggregate-only licensed-source table.
+- `national_road_mortality_yearly` from the national-indicator staging table.
+- `osm_road_segments` from the OSM road staging table.
+
+Each model reads one staging table. There are no joins between crash coverage, national indicators, and OSM. dbt tests check required values, valid aggregate grain/counts, indicator null consistency, and OSM geometry type/SRID/attribution. NASA POWER remains a separate CSV output because it has no database loader.
+
+Install the optional warehouse and orchestration tools:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[warehouse,orchestration]"
+```
+
+Set `POSTGRES_PASSWORD` from your ignored local `.env` in the current PowerShell session, then build the views and run their data tests:
+
+```powershell
+$passwordLine = Get-Content .env | Where-Object { $_ -match '^POSTGRES_PASSWORD=' } | Select-Object -First 1
+$env:POSTGRES_PASSWORD = $passwordLine.Substring('POSTGRES_PASSWORD='.Length).Trim('"')
+.\.venv\Scripts\dbt.exe build --project-dir warehouse --profiles-dir warehouse
+Remove-Item Env:\POSTGRES_PASSWORD
+```
+
+The dbt profile reads credentials only from environment variables. `target`, package downloads, and logs are Git-ignored.
+
+M6 uses Prefect flows to run each adapter independently. HTTP acquisition tasks have bounded adapter and Prefect retries; database-load retries reuse the same verified manifest and rely on idempotent upserts. Prefect run history can be kept on the local machine with its local server; no Prefect Cloud account is required:
+
+```powershell
+$env:PREFECT_API_URL = "http://127.0.0.1:4200/api"
+.\.venv\Scripts\prefect.exe server start --host 127.0.0.1 --port 4200
+```
+
+In another PowerShell session, set `PREFECT_API_URL` and `ROADINTEL_DATABASE_URL` in that session, then run one flow:
+
+```powershell
+.\.venv\Scripts\roadintel-flow.exe worldbank-indicator
+.\.venv\Scripts\roadintel-flow.exe osm-roads --bbox=-1.2905,36.8200,-1.2895,36.8210 --provider osm-api
+.\.venv\Scripts\roadintel-flow.exe worldbank-crash-coverage path\to\ma3route_crashes_algorithmcode.csv --variant algorithmcode
+```
+
+Only the public World Bank indicator flow has an optional monthly schedule. Register and serve it with `roadintel-flow serve-worldbank-indicator`; keep that command running for the schedule to execute (Prefect pauses the schedule when the serving process shuts down). OSM remains explicitly bounded and manual, while the licensed coverage flow remains a manual local-file operation. Do not schedule or join licensed data contrary to its approved terms.
 
 OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike requirements before redistributing a derived database. See the [official copyright and license notice](https://www.openstreetmap.org/copyright), [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API), and [OSM API v0.6 map endpoint documentation](https://wiki.openstreetmap.org/wiki/API_v0.6#Map_Data).
 
@@ -231,9 +285,9 @@ Docker and Docker Compose are required only for this optional service. Before st
 docker compose up -d
 ```
 
-The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; both database loaders use the `ROADINTEL_DATABASE_URL` environment variable. Set it in PowerShell and load completed manifests with `load-worldbank-indicator` or `load-osm-roads`. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
+The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; database loaders use the `ROADINTEL_DATABASE_URL` environment variable. Set it in PowerShell and load completed manifests with `load-worldbank-indicator`, `load-worldbank-kenya-crash-coverage`, or `load-osm-roads`. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
 
-To confirm the PostGIS service is ready, run `docker compose ps` and wait for `healthy`. The local PostGIS 3.4.3 service has been started and its staging tables verified. The World Bank indicator adapter fetched 66 public observations and its loader was verified against this database: 66 rows loaded, including 46 null observations, and a repeated load was idempotent. For OSM, a small authentic Nairobi extract was retrieved from the official OSM map API after public Overpass endpoints failed. The verified loader inserted 13 highway ways; all 13 have SRID 4326 LineString geometry and OSM attribution. Reloading the same manifest remained idempotent. Raw source XML and staging output are Git-ignored; contributor metadata is not copied into database rows.
+To confirm the PostGIS service is ready, run `docker compose ps` and wait for `healthy`. The local PostGIS 3.4.3 service has been started and its staging tables verified. The World Bank indicator adapter fetched 66 public observations and its loader was verified against this database: 66 rows loaded, including 46 null observations, and a repeated load was idempotent. For OSM, a small authentic Nairobi extract was retrieved from the official OSM map API after public Overpass endpoints failed. The verified loader inserted 13 highway ways; all 13 have SRID 4326 LineString geometry and OSM attribution. Reloading the same manifest remained idempotent. The licensed-source loader also loaded yearly aggregates for each supplied variant into its separate staging table; repeating both loads was idempotent. No row-level licensed data was loaded or joined. Raw source XML and staging output are Git-ignored; OSM contributor metadata is not copied into database rows.
 
 Stop the service with `docker compose down`. To preserve its local database volume, do not add `-v`.
 

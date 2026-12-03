@@ -7,4 +7,8 @@ venv/
 data/raw/
 data/staging/
 data/processed/
+.dbt/
+warehouse/dbt_packages/
+warehouse/logs/
+warehouse/target/
 .env

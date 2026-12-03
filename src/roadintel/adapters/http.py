@@ -35,6 +35,10 @@ class HttpRequestError(OSError):
     """Raised when an HTTP request fails after the configured retries."""
 
 
+class RetryableHttpRequestError(HttpRequestError):
+    """Raised when transient HTTP failures exhaust the adapter retries."""
+
+
 @dataclass(frozen=True)
 class HttpResponse:
     url: str
@@ -218,7 +222,7 @@ def request_bytes(
 
         status_message = f"HTTP {status}" if status is not None else "transport error"
         detail = str(last_error) if last_error is not None else "unknown error"
-        raise HttpRequestError(
+        raise RetryableHttpRequestError(
             f"Request to {url} failed after {attempt} attempt(s) "
             f"({status_message}): {detail}"
         ) from last_error

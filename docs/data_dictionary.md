@@ -18,7 +18,9 @@ The adapter writes only yearly source-row counts:
 | `observation_year` | integer | Year parsed from `crash_date` after checking its calendar date agrees with `crash_datetime` |
 | `source_record_count` | integer | Accepted input CSV rows for that year; not verified crashes, victims, fatalities, or unique incidents |
 
-The run manifest records file hash, source variant, schema/pipeline versions, acquisition and ingestion timestamps, aggregate accepted/rejected counts, and aggregate rejection-reason counts. Source IDs are checked for duplicates in memory only. Neither IDs, coordinates, timestamps, row-level rejections, nor raw records are written. There is no database loader or external dataset join for this licensed source.
+The run manifest records file hash, source variant, schema/pipeline versions, acquisition and ingestion timestamps, aggregate accepted/rejected counts, aggregate rejection-reason counts, and the size and SHA-256 of `year_counts.csv`. Source IDs are checked for duplicates in memory only. Neither IDs, coordinates, timestamps, row-level rejections, nor raw records are written. An aggregate-only loader verifies the manifest and output hash before loading annual counts into `stg_worldbank_kenya_crash_coverage`; it does not load source records or join this table to another dataset.
+
+The aggregate staging table contains `run_id`, `source_variant`, `observation_year`, `source_record_count`, `source_file_name`, `source_file_sha256`, `ingested_at`, and nullable `acquired_at`. Its primary key is `(run_id, source_variant, observation_year)`. Re-loading the same manifest is idempotent.
 
 ## HDX source-row coverage profile
 
@@ -121,9 +123,24 @@ HTTP status, an allowlist of non-sensitive response headers, attempt history, at
 
 | Domain | PostgreSQL staging target | Integration status |
 |---|---|---|
-| Crash events | No licensed crash rows are loaded | World Bank licensed files produce yearly source-row aggregates only; HDX remains a separate coverage profile |
+| Crash events | No event-level crash rows are loaded | Licensed source rows remain outside ROADINTEL's database |
+| Licensed crash coverage | `stg_worldbank_kenya_crash_coverage` | Annual source-row aggregates only; kept separate from all other datasets |
 | National indicators | `stg_world_bank_national_indicator` | Loader implemented; annual aggregates remain separate from events |
 | Geospatial context | `stg_osm_road_segment` | Bounded OSM adapter and transactional loader implemented |
 | Environmental context | CSV staging only | NASA POWER daily adapter implemented; no database loader; separate from crash events |
 
 Do not treat annual mortality values as crash events or join them to OSM ways as if they were route-specific risk measures.
+
+## Warehouse marts and orchestration
+
+The dbt project exposes three independent views in the configured marts schema:
+
+| Model | Single staging source | Output meaning |
+|---|---|---|
+| `crash_source_coverage_yearly` | `stg_worldbank_kenya_crash_coverage` | Annual accepted source-row coverage, not crash or casualty totals |
+| `national_road_mortality_yearly` | `stg_world_bank_national_indicator` | Country-level annual mortality observations; null values remain missing |
+| `osm_road_segments` | `stg_osm_road_segment` | Bounded OSM road ways with geometry, query bounding box, and attribution |
+
+These are separate-domain views, not integrated analytical outputs. Each reads exactly one staging table and none joins or derives values from another source. dbt schema tests enforce required fields and allowed crash-source variants; singular tests check aggregate grain/counts, indicator null consistency, and OSM geometry/SRID/attribution. NASA POWER remains in separate CSV staging because it has no database loader.
+
+Prefect provides independent acquisition/load flows for the database-backed sources and a fetch-only flow for NASA POWER. Acquisition retries are limited to transient HTTP errors; database retries reuse the same manifest, relying on loader upserts for idempotency. Only the public national-indicator flow has a monthly schedule; OSM queries require an explicit bounding box, and licensed crash-source processing is manual and aggregate-only. A local Prefect server stores run history on the user's machine.

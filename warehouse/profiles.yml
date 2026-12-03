@@ -1,0 +1,12 @@
+roadintel_warehouse:
+  target: local
+  outputs:
+    local:
+      type: postgres
+      host: "{{ env_var('ROADINTEL_DB_HOST', 'localhost') }}"
+      user: "{{ env_var('ROADINTEL_DB_USER', 'roadintel') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD') }}"
+      port: "{{ env_var('ROADINTEL_DB_PORT', '5432') | int }}"
+      dbname: "{{ env_var('ROADINTEL_DB_NAME', 'roadintel') }}"
+      schema: "{{ env_var('ROADINTEL_DBT_SCHEMA', 'public') }}"
+      threads: 4

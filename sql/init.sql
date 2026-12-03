@@ -38,6 +38,21 @@ CREATE TABLE IF NOT EXISTS stg_world_bank_national_indicator (
 CREATE INDEX IF NOT EXISTS stg_world_bank_indicator_year_idx
     ON stg_world_bank_national_indicator (indicator_code, country_iso3, observation_year);
 
+CREATE TABLE IF NOT EXISTS stg_worldbank_kenya_crash_coverage (
+    run_id TEXT NOT NULL,
+    source_variant TEXT NOT NULL
+        CHECK (source_variant IN ('manualcode', 'algorithmcode')),
+    observation_year SMALLINT NOT NULL
+        CHECK (observation_year BETWEEN 1900 AND 2100),
+    source_record_count BIGINT NOT NULL CHECK (source_record_count > 0),
+    source_file_name TEXT NOT NULL,
+    source_file_sha256 CHAR(64) NOT NULL
+        CHECK (source_file_sha256 ~ '^[0-9a-f]{64}$'),
+    ingested_at TIMESTAMPTZ NOT NULL,
+    acquired_at TIMESTAMPTZ,
+    PRIMARY KEY (run_id, source_variant, observation_year)
+);
+
 CREATE TABLE IF NOT EXISTS stg_osm_road_segment (
     run_id TEXT NOT NULL,
     osm_way_id BIGINT NOT NULL,

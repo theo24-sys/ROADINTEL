@@ -5,7 +5,11 @@ import unittest
 from unittest.mock import Mock
 from urllib.error import HTTPError
 
-from roadintel.adapters.http import HttpRequestError, request_bytes
+from roadintel.adapters.http import (
+    HttpRequestError,
+    RetryableHttpRequestError,
+    request_bytes,
+)
 
 
 class FakeHttpResponse(io.BytesIO):
@@ -61,7 +65,10 @@ class HttpClientTests(unittest.TestCase):
             ]
         )
 
-        with self.assertRaisesRegex(HttpRequestError, "Incomplete response"):
+        with self.assertRaisesRegex(
+            RetryableHttpRequestError,
+            "Incomplete response",
+        ):
             request_bytes(
                 "https://example.test/data",
                 opener=opener,

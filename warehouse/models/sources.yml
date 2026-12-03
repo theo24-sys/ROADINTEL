@@ -1,0 +1,12 @@
+version: 2
+
+sources:
+  - name: roadintel_staging
+    schema: public
+    tables:
+      - name: crash_coverage
+        identifier: stg_worldbank_kenya_crash_coverage
+      - name: national_indicator
+        identifier: stg_world_bank_national_indicator
+      - name: osm_road_segment
+        identifier: stg_osm_road_segment

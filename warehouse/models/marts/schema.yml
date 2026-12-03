@@ -1,0 +1,52 @@
+version: 2
+
+models:
+  - name: crash_source_coverage_yearly
+    description: Annual source-row counts only; not a crash or casualty count.
+    columns:
+      - name: run_id
+        data_tests: [not_null]
+      - name: source_variant
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["manualcode", "algorithmcode"]
+      - name: observation_year
+        data_tests: [not_null]
+      - name: source_record_count
+        data_tests: [not_null]
+      - name: source_file_sha256
+        data_tests: [not_null]
+
+  - name: national_road_mortality_yearly
+    description: Country-level annual indicator observations, kept separate from events.
+    columns:
+      - name: run_id
+        data_tests: [not_null]
+      - name: country_iso3
+        data_tests: [not_null]
+      - name: indicator_code
+        data_tests: [not_null]
+      - name: observation_year
+        data_tests: [not_null]
+      - name: value_is_missing
+        data_tests: [not_null]
+      - name: source_response_sha256
+        data_tests: [not_null]
+
+  - name: osm_road_segments
+    description: OSM road geometries with original attribution; no crash join.
+    columns:
+      - name: run_id
+        data_tests: [not_null]
+      - name: osm_way_id
+        data_tests: [not_null]
+      - name: highway
+        data_tests: [not_null]
+      - name: geometry
+        data_tests: [not_null]
+      - name: source_response_sha256
+        data_tests: [not_null]
+      - name: attribution
+        data_tests: [not_null]

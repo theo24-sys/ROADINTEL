@@ -1,0 +1,14 @@
+name: roadintel_warehouse
+version: "1.0.0"
+config-version: 2
+profile: roadintel_warehouse
+
+model-paths: ["models"]
+test-paths: ["tests"]
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  roadintel_warehouse:
+    marts:
+      +materialized: view
+      +schema: roadintel_marts

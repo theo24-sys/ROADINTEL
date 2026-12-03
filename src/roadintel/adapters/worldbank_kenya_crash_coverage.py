@@ -18,7 +18,7 @@ from roadintel.adapters._common import normalize_acquisition_time, sha256_file
 DATASET_IDENTIFIER = "KEN_2012-2023_RTC_v01_M"
 DATASET_URL = "https://microdata.worldbank.org/index.php/catalog/6249"
 DATASET_DOI = "10.48529/ZJMW-PJ61"
-SCHEMA_VERSION = "roadintel-worldbank-kenya-crash-coverage-v1"
+SCHEMA_VERSION = "roadintel-worldbank-kenya-crash-coverage-v2"
 SOURCE_VARIANTS = ("manualcode", "algorithmcode")
 SOURCE_COLUMNS = (
     "crash_id",
@@ -254,9 +254,11 @@ def summarize_worldbank_kenya_crashes(
             "grant redistribution rights to the source data."
         ),
         "aggregation_policy": (
-            "Yearly source-row counts only. No row-level output, database load, "
-            "or joins to other datasets."
+            "Yearly source-row counts only. No row-level output or joins to "
+            "other datasets; only the aggregate output may be loaded separately."
         ),
+        "output_file_size_bytes": year_output.stat().st_size,
+        "output_file_sha256": sha256_file(year_output),
         "attribution": (
             "Milusheva, S. (2024). Road Traffic Crashes 2012-2023 [Dataset]. "
             "World Bank, Development Data Group. https://doi.org/10.48529/ZJMW-PJ61"
