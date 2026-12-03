@@ -66,25 +66,25 @@ This is a national annual mortality rate, not an individual crash count. The API
 
 ## OpenStreetMap road ways
 
-Source: OpenStreetMap highway ways retrieved from the Overpass API for one explicitly supplied bounding box contained within the configured broad Kenya bounds. There is no implicit country-wide request. Output is written to `roads.csv`; the verified transactional PostGIS loader targets `stg_osm_road_segment`.
+Source: OpenStreetMap highway ways retrieved either from Overpass JSON or the official OSM map API XML endpoint for one explicitly supplied bounding box contained within the configured broad Kenya bounds. There is no implicit country-wide request. Output is written to `roads.csv`; the verified transactional PostGIS loader targets `stg_osm_road_segment`. OSM API XML requests resolve each highway way's node references into WGS84 coordinates.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `osm_way_id` | integer | OSM way identifier returned by Overpass |
+| `osm_way_id` | integer | OSM way identifier returned by the selected OSM source |
 | `highway` | text | Original OSM `highway` tag |
 | `geometry_geojson` / `geometry` | GeoJSON / LineString | WGS84 geometry; GeoJSON coordinate order is `[longitude, latitude]` |
 | `tags_json` / `tags` | JSON / JSONB | Original way tags; tag names and values are not guessed or normalized |
-| `osm_data_timestamp` | timestamp with time zone, nullable | Overpass `timestamp_osm_base`, when supplied |
+| `osm_data_timestamp` | timestamp with time zone, nullable | Overpass `timestamp_osm_base`, when supplied; null for the map API response |
 | `bbox_south`, `bbox_west`, `bbox_north`, `bbox_east` | numeric | Query bounding box in WGS84 |
 | `retrieved_at_utc` / `retrieved_at` | timestamp with time zone | ROADINTEL retrieval time |
 | `run_id` | text | Acquisition identifier |
-| `source_response_sha256` | 64-character hash | Hash of the ordered query and response bundle |
-| `raw_element` | JSON / JSONB | Original OSM way object from the response |
+| `source_response_sha256` | 64-character hash | Hash of the ordered provider request and exact response bundle |
+| `raw_element` | JSON / JSONB | Minimal highway-way object derived from the source; contributor metadata is excluded |
 | `license`, `attribution` | text | ODbL and OpenStreetMap contributor attribution, stored with the DB staging record |
 
-Ways are not clipped to the bounding box: a selected way can include coordinates outside it. The bbox records the query area, not a geometry clipping operation. Invalid ways are written to `rejected.csv`; malformed or failed API responses do not produce a successful manifest.
+Ways are not clipped to the bounding box: a selected way can include coordinates outside it. The bbox records the query area, not a geometry clipping operation. Invalid ways are written to `rejected.csv`; malformed or failed API responses do not produce a successful manifest. The exact OSM map API XML is retained only under the Git-ignored local raw-data path and may contain public contributor metadata; only highway tags, way IDs, and coordinates are copied to staging and PostGIS.
 
-OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike obligations before redistributing a derived database.
+OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike obligations before redistributing a derived database. See the [OSM copyright notice](https://www.openstreetmap.org/copyright), [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API), and [OSM API v0.6 map endpoint documentation](https://wiki.openstreetmap.org/wiki/API_v0.6#Map_Data).
 
 ## NASA POWER daily weather context
 
@@ -109,7 +109,7 @@ NASA POWER's response metadata defines the fill value; ROADINTEL writes it as a 
 
 ## Response-bundle integrity
 
-The World Bank bundle is the ordered list of exact metadata/observation response files. The OSM bundle is the exact Overpass query followed by its response; the NASA POWER bundle is its exact request URL followed by the response body. The manifest stores each artifact's byte count and individual SHA-256. `source_response_sha256` is computed by:
+The World Bank bundle is the ordered list of exact metadata/observation response files. The OSM bundle is the exact provider request followed by its response (Overpass query/JSON or OSM map API URL/XML); the NASA POWER bundle is its exact request URL followed by the response body. The manifest stores each artifact's byte count and individual SHA-256. `source_response_sha256` is computed by:
 
 1. Building ordered descriptors with `filename`, `size_bytes`, and the file's SHA-256.
 2. Serializing the descriptor list as UTF-8 JSON with sorted object keys, no optional whitespace, and ASCII escaping.

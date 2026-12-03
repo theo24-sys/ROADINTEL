@@ -38,7 +38,7 @@ flowchart LR
   wbraw --> wbvalidate["Validate pages, schema, values and provenance"]
   wbvalidate --> wbstage["National-indicator staging CSV"]
   wbstage --> wbdb["PostgreSQL<br/>stg_world_bank_national_indicator"]
-  osm["Overpass API<br/>explicit Kenya bbox"] --> osmraw["Raw query and response"]
+  osm["Overpass API or OSM map API<br/>explicit Kenya bbox"] --> osmraw["Raw request and response"]
   osmraw --> osmvalidate["Validate ways, tags, geometry and provenance"]
   osmvalidate --> osmstage["OSM road staging CSV"]
   osmstage --> osmdb["PostGIS<br/>stg_osm_road_segment"]
@@ -137,13 +137,13 @@ Apply `sql\init.sql` to an existing database if its volume was initialized befor
 
 ## OpenStreetMap road-network staging
 
-The `openstreetmap-roads` adapter queries OpenStreetMap highway ways through Overpass for one explicit bounding box. It refuses coordinates outside the configured broad Kenya bounds and does not default to a nationwide download. Use a small study area and respect the shared Overpass service's capacity:
+The `openstreetmap-roads` adapter fetches OpenStreetMap highway ways for one explicit bounding box. It refuses coordinates outside the configured broad Kenya bounds and does not default to a nationwide download. The default Overpass provider returns JSON; `--provider osm-api` uses the official OSM map endpoint and its XML response when Overpass is unavailable. Use a small study area and respect the source service's capacity:
 
 ```powershell
-.\.venv\Scripts\python.exe -m roadintel.cli openstreetmap-roads --bbox "SOUTH,WEST,NORTH,EAST"
+.\.venv\Scripts\python.exe -m roadintel.cli openstreetmap-roads --provider osm-api --bbox=-1.2905,36.8200,-1.2895,36.8210
 ```
 
-The adapter preserves the raw Overpass response and exact query, stores OSM tags and WGS84 LineString geometry, validates way IDs and coordinates, and writes invalid ways to a rejection file. Transient endpoint failures are retried with bounded backoff; timeouts, response-size limits, or Overpass query remarks fail explicitly without creating a success manifest. No OSM data snapshot is included in the repository.
+The adapter preserves the exact provider request and response, stores OSM tags and WGS84 LineString geometry, validates way IDs and coordinates, and writes invalid ways to a rejection file. The OSM API XML response is retained byte-for-byte in the ignored local raw-data directory; its contributor metadata is not copied into staged rows or the database. Transient endpoint failures are retried with bounded backoff; timeouts, response-size limits, malformed or incomplete responses, and Overpass query remarks fail explicitly without creating a success manifest. No OSM data snapshot is included in the repository.
 
 Load a completed run into `stg_osm_road_segment` after initializing the PostGIS schema and setting `ROADINTEL_DATABASE_URL` as described below:
 
@@ -151,7 +151,7 @@ Load a completed run into `stg_osm_road_segment` after initializing the PostGIS 
 .\.venv\Scripts\python.exe -m roadintel.cli load-osm-roads data\staging\openstreetmap_roads\YOUR_RUN_ID\manifest.json
 ```
 
-Before opening a database transaction, the loader verifies raw query/response hashes, bundle provenance, accepted/rejected counts, and that staged geometry/tags reconcile to the preserved Overpass response. It performs an idempotent upsert keyed by `(run_id, osm_way_id)`. OSM is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); retain attribution and review share-alike requirements before redistributing derived databases.
+Before opening a database transaction, the loader verifies source-specific request/response hashes, bundle provenance, accepted/rejected counts, and that staged geometry/tags reconcile to the preserved source response. For XML runs it resolves highway-way node references from the captured map response and discards contributor metadata from staged records. It performs an idempotent upsert keyed by `(run_id, osm_way_id)`. OSM is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); retain attribution and review share-alike requirements before redistributing derived databases.
 
 ## NASA POWER daily weather context
 
@@ -165,7 +165,7 @@ Example request (choose an appropriate location and period):
 
 The results are a separate environmental-context series, not crash records or evidence of causation or segment risk. Do not join the daily series to crashes until event data, spatial/temporal coverage, and a defensible evaluation design are available. See the [NASA POWER API documentation](https://power.larc.nasa.gov/docs/services/api/) and [parameter dictionary](https://power.larc.nasa.gov/parameters/) for source details and units. Follow NASA POWER attribution and data-use guidance; ROADINTEL does not grant rights to the external data.
 
-OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike requirements before redistributing a derived database. See the [official copyright and license notice](https://www.openstreetmap.org/copyright) and [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API).
+OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike requirements before redistributing a derived database. See the [official copyright and license notice](https://www.openstreetmap.org/copyright), [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API), and [OSM API v0.6 map endpoint documentation](https://wiki.openstreetmap.org/wiki/API_v0.6#Map_Data).
 
 ## Analytics readiness
 
@@ -233,16 +233,15 @@ docker compose up -d
 
 The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; both database loaders use the `ROADINTEL_DATABASE_URL` environment variable. Set it in PowerShell and load completed manifests with `load-worldbank-indicator` or `load-osm-roads`. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
 
-To confirm the PostGIS service is ready, run `docker compose ps` and wait for `healthy`. The local PostGIS 3.4.3 service has been started and its staging tables verified. The World Bank indicator adapter fetched 66 public observations and its loader was verified against this database: 66 rows loaded, including 46 null observations, and a repeated load was idempotent. The OSM loader was exercised against the live database with a temporary synthetic Overpass-shaped fixture: geometry was stored as an SRID 4326 LineString and reloading the same manifest was idempotent. The temporary OSM row and fixture files were removed. This validates the OSM database path, not acquisition or loading of authentic OSM data; public Overpass endpoints did not return a usable response during this run.
+To confirm the PostGIS service is ready, run `docker compose ps` and wait for `healthy`. The local PostGIS 3.4.3 service has been started and its staging tables verified. The World Bank indicator adapter fetched 66 public observations and its loader was verified against this database: 66 rows loaded, including 46 null observations, and a repeated load was idempotent. For OSM, a small authentic Nairobi extract was retrieved from the official OSM map API after public Overpass endpoints failed. The verified loader inserted 13 highway ways; all 13 have SRID 4326 LineString geometry and OSM attribution. Reloading the same manifest remained idempotent. Raw source XML and staging output are Git-ignored; contributor metadata is not copied into database rows.
 
 Stop the service with `docker compose down`. To preserve its local database volume, do not add `-v`.
 
 ## Remaining gates
 
-1. Complete a live OSM load from an authentic extract against local PostgreSQL/PostGIS.
-2. Obtain authorized event-level crash data with its actual schema, data dictionary, and use/dissemination terms.
-3. Define integrated analytics only after suitable event data, coverage, exposure, and evaluation criteria are established.
-4. Add a focused dashboard only after the pipelines and analytical limits are clear. A dashboard and integrated crash-risk analysis are intentionally not implemented yet.
+1. Obtain or confirm authorization for event-level crash data, with its actual schema, data dictionary, and use/dissemination terms.
+2. Define integrated analytics only after suitable event data, coverage, exposure, and evaluation criteria are established.
+3. Add a focused dashboard only after the pipelines and analytical limits are clear. A dashboard and integrated crash-risk analysis are intentionally not implemented yet.
 
 Do not commit restricted source data or present synthetic fixtures as observations.
 

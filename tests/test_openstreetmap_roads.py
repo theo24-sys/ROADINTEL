@@ -16,12 +16,12 @@ from roadintel.adapters.openstreetmap_roads import (
 
 
 class FakeHttpResponse(io.BytesIO):
-    def __init__(self, body: bytes):
+    def __init__(self, body: bytes, content_type: str = "application/json"):
         super().__init__(body)
         self.status = 200
         self.headers = {
             "Content-Length": str(len(body)),
-            "Content-Type": "application/json",
+            "Content-Type": content_type,
         }
 
 
@@ -131,6 +131,88 @@ class OpenStreetMapRoadTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "incomplete query"):
                 fetch_osm_roads(self.bbox, output_root)
+
+        self.assertFalse((output_root / "staging").exists())
+        self.assertFalse((output_root / "raw").exists())
+
+    def test_osm_api_xml_is_preserved_and_stages_minimal_highway_ways(self) -> None:
+        xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="test">
+  <node id="10" lat="-1.3" lon="36.7" user="Public contributor" uid="123" />
+  <node id="11" lat="-1.31" lon="36.8" user="Public contributor" uid="123" />
+  <way id="20" user="Public contributor" uid="123">
+    <nd ref="10" /><nd ref="11" />
+    <tag k="highway" v="primary" /><tag k="name" v="Example road" />
+  </way>
+  <way id="21"><nd ref="10" /><nd ref="11" /><tag k="building" v="yes" /></way>
+</osm>
+"""
+        with patch(
+            "roadintel.adapters.http.urlopen",
+            return_value=FakeHttpResponse(xml, "application/xml"),
+        ) as mocked_urlopen:
+            result = fetch_osm_roads(
+                self.bbox,
+                self.root / "output",
+                provider="osm-api",
+            )
+
+        request = mocked_urlopen.call_args.args[0]
+        self.assertEqual(
+            request.full_url,
+            "https://api.openstreetmap.org/api/0.6/map?bbox=36.6,-1.5,37,-1.2",
+        )
+        self.assertEqual(request.get_header("Accept"), "application/xml")
+        raw_response = (
+            self.root
+            / "output"
+            / "raw"
+            / "openstreetmap_roads"
+            / result.run_id
+            / "osm_api_response.osm"
+        )
+        self.assertEqual(raw_response.read_bytes(), xml)
+
+        with (result.staging_directory / "roads.csv").open(
+            encoding="utf-8-sig",
+            newline="",
+        ) as roads_file:
+            rows = list(csv.DictReader(roads_file))
+        self.assertEqual(len(rows), 1)
+        raw_element = json.loads(rows[0]["raw_element"])
+        self.assertEqual(raw_element["id"], 20)
+        self.assertNotIn("user", raw_element)
+        self.assertEqual(
+            json.loads(rows[0]["geometry_geojson"])["coordinates"],
+            [[36.7, -1.3], [36.8, -1.31]],
+        )
+
+        manifest = json.loads(
+            (result.staging_directory / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["source_format"], "osm_api_xml")
+        self.assertEqual(manifest["source_name"], "OpenStreetMap API map endpoint")
+        self.assertEqual(manifest["input_record_count"], 1)
+        self.assertEqual(manifest["osm_data_timestamp"], None)
+
+    def test_osm_api_xml_missing_referenced_node_fails_without_staging(self) -> None:
+        xml = b"""<osm version="0.6">
+  <way id="20">
+    <nd ref="missing-a" /><nd ref="missing-b" />
+    <tag k="highway" v="primary" />
+  </way>
+</osm>"""
+        output_root = self.root / "output"
+        with patch(
+            "roadintel.adapters.http.urlopen",
+            return_value=FakeHttpResponse(xml, "application/xml"),
+        ):
+            with self.assertRaisesRegex(ValueError, "missing a node"):
+                fetch_osm_roads(
+                    self.bbox,
+                    output_root,
+                    provider="osm-api",
+                )
 
         self.assertFalse((output_root / "staging").exists())
         self.assertFalse((output_root / "raw").exists())

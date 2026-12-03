@@ -14,8 +14,11 @@ from typing import Any, Callable
 
 from roadintel.adapters.openstreetmap_roads import (
     BoundingBox,
+    OVERPASS_URL,
     SCHEMA_VERSION,
     STAGING_COLUMNS,
+    osm_api_map_query,
+    parse_osm_api_map_response,
 )
 from roadintel.adapters.provenance import (
     RESPONSE_BUNDLE_HASH_ALGORITHM,
@@ -62,7 +65,14 @@ DO UPDATE SET
     raw_element = EXCLUDED.raw_element
 """
 
-EXPECTED_ARTIFACTS = ("overpass_query.ql", "overpass_response.json")
+EXPECTED_ARTIFACTS = {
+    "overpass_json": ("overpass_query.ql", "overpass_response.json"),
+    "osm_api_xml": ("osm_api_request.url", "osm_api_response.osm"),
+}
+EXPECTED_SOURCE_NAMES = {
+    "overpass_json": "OpenStreetMap via Overpass API",
+    "osm_api_xml": "OpenStreetMap API map endpoint",
+}
 EXPECTED_DATASET_IDENTIFIER = "OSM highway ways"
 
 
@@ -95,6 +105,13 @@ def _read_manifest(manifest_path: Path) -> dict[str, Any]:
         or manifest.get("schema_version") != SCHEMA_VERSION
     ):
         raise OpenStreetMapLoadError("Manifest is not a ROADINTEL OSM road run")
+    source_format = manifest.get("source_format")
+    if (
+        not isinstance(source_format, str)
+        or source_format not in EXPECTED_ARTIFACTS
+        or manifest.get("source_name") != EXPECTED_SOURCE_NAMES[source_format]
+    ):
+        raise OpenStreetMapLoadError("Manifest has an unsupported OSM source format")
     if (
         manifest.get("acquisition_status") != "complete"
         or manifest.get("is_complete") is not True
@@ -138,13 +155,15 @@ def _read_manifest(manifest_path: Path) -> dict[str, Any]:
 
 
 def _read_raw_bundle(manifest: dict[str, Any]) -> tuple[list[bytes], list[Any]]:
+    source_format = manifest["source_format"]
+    expected_artifacts = EXPECTED_ARTIFACTS[source_format]
     artifacts = manifest.get("raw_artifacts")
-    if not isinstance(artifacts, list) or len(artifacts) != len(EXPECTED_ARTIFACTS):
+    if not isinstance(artifacts, list) or len(artifacts) != len(expected_artifacts):
         raise OpenStreetMapLoadError("Manifest does not contain the query and response")
 
     raw_payloads: list[tuple[str, bytes]] = []
     bodies: list[bytes] = []
-    for artifact, expected_name in zip(artifacts, EXPECTED_ARTIFACTS):
+    for artifact, expected_name in zip(artifacts, expected_artifacts):
         if not isinstance(artifact, dict):
             raise OpenStreetMapLoadError("Manifest contains an invalid raw artifact entry")
         filename = artifact.get("filename")
@@ -153,7 +172,7 @@ def _read_raw_bundle(manifest: dict[str, Any]) -> tuple[list[bytes], list[Any]]:
             filename != expected_name
             or not isinstance(raw_path, str)
             or artifact.get("artifact_type")
-            != ("request" if expected_name.endswith(".ql") else "response")
+            != ("request" if expected_name.endswith((".ql", ".url")) else "response")
         ):
             raise OpenStreetMapLoadError("Manifest raw artifact order or type is invalid")
         path = Path(raw_path)
@@ -174,24 +193,50 @@ def _read_raw_bundle(manifest: dict[str, Any]) -> tuple[list[bytes], list[Any]]:
         raise OpenStreetMapLoadError("Raw OSM bundle hash does not match the manifest")
     try:
         query = bodies[0].decode("utf-8")
-        response = json.loads(bodies[1])
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except UnicodeDecodeError as error:
         raise OpenStreetMapLoadError("Raw OSM query or response is invalid") from error
     if query != manifest.get("query"):
         raise OpenStreetMapLoadError("Manifest query does not match its raw query artifact")
-    if not isinstance(response, dict) or not isinstance(response.get("elements"), list):
-        raise OpenStreetMapLoadError("Raw Overpass response has no elements array")
-    if response.get("remark"):
-        raise OpenStreetMapLoadError("Raw Overpass response reports an incomplete query")
-    if len(response["elements"]) != manifest.get("input_record_count"):
-        raise OpenStreetMapLoadError("Raw Overpass element count differs from the manifest")
-    osm3s = response.get("osm3s")
-    source_timestamp = (
-        osm3s.get("timestamp_osm_base") if isinstance(osm3s, dict) else None
-    )
-    if source_timestamp != manifest.get("osm_data_timestamp"):
-        raise OpenStreetMapLoadError("OSM source timestamp differs from the raw response")
-    return bodies, response["elements"]
+    if source_format == "overpass_json":
+        if manifest.get("source_urls") != [OVERPASS_URL]:
+            raise OpenStreetMapLoadError("Manifest Overpass source URL is invalid")
+        try:
+            response = json.loads(bodies[1])
+        except json.JSONDecodeError as error:
+            raise OpenStreetMapLoadError("Raw Overpass response is invalid JSON") from error
+        if not isinstance(response, dict) or not isinstance(response.get("elements"), list):
+            raise OpenStreetMapLoadError("Raw Overpass response has no elements array")
+        if response.get("remark"):
+            raise OpenStreetMapLoadError("Raw Overpass response reports an incomplete query")
+        input_elements = response["elements"]
+        osm3s = response.get("osm3s")
+        source_timestamp = (
+            osm3s.get("timestamp_osm_base") if isinstance(osm3s, dict) else None
+        )
+        if source_timestamp != manifest.get("osm_data_timestamp"):
+            raise OpenStreetMapLoadError(
+                "OSM source timestamp differs from the raw response"
+            )
+    else:
+        bbox_values = manifest.get("bbox_south_west_north_east")
+        if not isinstance(bbox_values, list) or len(bbox_values) != 4:
+            raise OpenStreetMapLoadError("Manifest bbox is invalid")
+        try:
+            bbox = BoundingBox(*bbox_values)
+        except (TypeError, ValueError) as error:
+            raise OpenStreetMapLoadError("Manifest bbox is invalid") from error
+        expected_query = osm_api_map_query(bbox)
+        if query != expected_query or manifest.get("source_urls") != [expected_query]:
+            raise OpenStreetMapLoadError("OSM API request does not match the manifest bbox")
+        if manifest.get("osm_data_timestamp") is not None:
+            raise OpenStreetMapLoadError("OSM API map run must not claim a data timestamp")
+        try:
+            input_elements = parse_osm_api_map_response(bodies[1])
+        except ValueError as error:
+            raise OpenStreetMapLoadError("Raw OSM API map response is invalid") from error
+    if len(input_elements) != manifest.get("input_record_count"):
+        raise OpenStreetMapLoadError("Raw OSM element count differs from the manifest")
+    return bodies, input_elements
 
 
 def _aware_timestamp(value: str, field_name: str) -> datetime:

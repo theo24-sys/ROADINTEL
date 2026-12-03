@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import math
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,7 @@ from roadintel.adapters.provenance import (
 
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+OSM_API_MAP_URL = "https://api.openstreetmap.org/api/0.6/map"
 KENYA_BOUNDS = (-5.0, 33.5, 5.5, 42.5)
 SCHEMA_VERSION = "roadintel-osm-road-staging-v1"
 STAGING_COLUMNS = (
@@ -42,7 +44,7 @@ STAGING_COLUMNS = (
 
 
 class OpenStreetMapApiError(ValueError):
-    """Raised when an Overpass response cannot be safely interpreted."""
+    """Raised when an OpenStreetMap response cannot be safely interpreted."""
 
 
 @dataclass(frozen=True)
@@ -113,6 +115,87 @@ def _overpass_query(bbox: BoundingBox, server_timeout: int) -> str:
         f'way["highway"]({south},{west},{north},{east});'
         "out tags geom;"
     )
+
+
+def osm_api_map_query(bbox: BoundingBox) -> str:
+    south, west, north, east = (
+        _format_coordinate(value)
+        for value in bbox.as_list()
+    )
+    return f"{OSM_API_MAP_URL}?bbox={west},{south},{east},{north}"
+
+
+def parse_osm_api_map_response(body: bytes) -> list[dict[str, Any]]:
+    """Convert OSM map XML to minimal highway-way objects, omitting contributor metadata."""
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as error:
+        raise OpenStreetMapApiError("OSM API returned invalid XML") from error
+    if root.tag != "osm":
+        raise OpenStreetMapApiError("OSM API XML has no osm document root")
+
+    nodes: dict[str, dict[str, Any]] = {}
+    ways: list[ET.Element] = []
+    for element in root:
+        if element.tag == "node":
+            node_id = element.get("id")
+            latitude = element.get("lat")
+            longitude = element.get("lon")
+            if not node_id or latitude is None or longitude is None:
+                raise OpenStreetMapApiError("OSM API XML contains an incomplete node")
+            if node_id in nodes:
+                raise OpenStreetMapApiError("OSM API XML contains a duplicate node ID")
+            try:
+                nodes[node_id] = {
+                    "lat": float(latitude),
+                    "lon": float(longitude),
+                }
+            except ValueError as error:
+                raise OpenStreetMapApiError(
+                    "OSM API XML contains an invalid node coordinate"
+                ) from error
+        elif element.tag == "way":
+            ways.append(element)
+
+    highway_ways: list[dict[str, Any]] = []
+    seen_way_ids: set[str] = set()
+    for way in ways:
+        way_id = way.get("id")
+        if not way_id:
+            raise OpenStreetMapApiError("OSM API XML contains a way without an ID")
+        if way_id in seen_way_ids:
+            raise OpenStreetMapApiError("OSM API XML contains a duplicate way ID")
+        seen_way_ids.add(way_id)
+        tags: dict[str, str] = {}
+        for tag in way.findall("tag"):
+            key = tag.get("k")
+            value = tag.get("v")
+            if key is None or value is None or key in tags:
+                raise OpenStreetMapApiError("OSM API XML contains invalid way tags")
+            tags[key] = value
+        if "highway" not in tags:
+            continue
+        try:
+            numeric_way_id = int(way_id)
+        except ValueError as error:
+            raise OpenStreetMapApiError("OSM API XML contains an invalid way ID") from error
+        geometry: list[dict[str, Any]] = []
+        for node_reference in way.findall("nd"):
+            reference = node_reference.get("ref")
+            if reference is None or reference not in nodes:
+                raise OpenStreetMapApiError(
+                    "OSM API XML is missing a node referenced by a highway way"
+                )
+            geometry.append(nodes[reference])
+        highway_ways.append(
+            {
+                "type": "way",
+                "id": numeric_way_id,
+                "tags": tags,
+                "geometry": geometry,
+            }
+        )
+    return highway_ways
 
 
 def _response_metadata(response: HttpResponse) -> dict[str, Any]:
@@ -237,49 +320,75 @@ def fetch_osm_roads(
     output_root: Path,
     timeout: float = 60.0,
     max_retries: int = 2,
+    provider: str = "overpass",
 ) -> OpenStreetMapResult:
-    """Fetch highway ways for one explicit Kenya bbox; never request all of Kenya by default."""
+    """Fetch highway ways for one explicit Kenya bbox using Overpass or the OSM map API."""
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be a finite number greater than zero")
-    server_timeout = max(1, int(timeout))
-    query = _overpass_query(bbox, server_timeout)
-    encoded_query = urlencode({"data": query}).encode("ascii")
-    response = request_bytes(
-        OVERPASS_URL,
-        method="POST",
-        timeout=timeout,
-        max_retries=max_retries,
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            "User-Agent": f"ROADINTEL/{__version__}",
-        },
-        data=encoded_query,
-    )
-    try:
-        payload = json.loads(response.body)
-    except json.JSONDecodeError as error:
-        raise OpenStreetMapApiError("Overpass API returned invalid JSON") from error
-    if not isinstance(payload, dict) or not isinstance(payload.get("elements"), list):
-        raise OpenStreetMapApiError("Overpass API response has no elements array")
-    if payload.get("remark"):
-        raise OpenStreetMapApiError(
-            f"Overpass API reported an incomplete query: {payload['remark']}"
+    if provider == "overpass":
+        query = _overpass_query(bbox, max(1, int(timeout)))
+        response = request_bytes(
+            OVERPASS_URL,
+            method="POST",
+            timeout=timeout,
+            max_retries=max_retries,
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "User-Agent": f"ROADINTEL/{__version__}",
+            },
+            data=urlencode({"data": query}).encode("ascii"),
         )
-    osm3s = payload.get("osm3s")
-    if osm3s is not None and not isinstance(osm3s, dict):
-        raise OpenStreetMapApiError("Overpass API osm3s metadata is invalid")
-    osm_data_timestamp = (
-        osm3s.get("timestamp_osm_base") if isinstance(osm3s, dict) else None
-    )
-    if osm_data_timestamp is not None and not isinstance(osm_data_timestamp, str):
-        raise OpenStreetMapApiError("Overpass API data timestamp is invalid")
+        try:
+            payload = json.loads(response.body)
+        except json.JSONDecodeError as error:
+            raise OpenStreetMapApiError("Overpass API returned invalid JSON") from error
+        if not isinstance(payload, dict) or not isinstance(payload.get("elements"), list):
+            raise OpenStreetMapApiError("Overpass API response has no elements array")
+        if payload.get("remark"):
+            raise OpenStreetMapApiError(
+                f"Overpass API reported an incomplete query: {payload['remark']}"
+            )
+        osm3s = payload.get("osm3s")
+        if osm3s is not None and not isinstance(osm3s, dict):
+            raise OpenStreetMapApiError("Overpass API osm3s metadata is invalid")
+        osm_data_timestamp = (
+            osm3s.get("timestamp_osm_base") if isinstance(osm3s, dict) else None
+        )
+        if osm_data_timestamp is not None and not isinstance(osm_data_timestamp, str):
+            raise OpenStreetMapApiError("Overpass API data timestamp is invalid")
+        elements = payload["elements"]
+        artifacts = [
+            ("overpass_query.ql", query.encode("utf-8")),
+            ("overpass_response.json", response.body),
+        ]
+        source_name = "OpenStreetMap via Overpass API"
+        source_urls = [OVERPASS_URL]
+        source_format = "overpass_json"
+    elif provider == "osm-api":
+        query = osm_api_map_query(bbox)
+        response = request_bytes(
+            query,
+            timeout=timeout,
+            max_retries=max_retries,
+            headers={
+                "Accept": "application/xml",
+                "User-Agent": f"ROADINTEL/{__version__}",
+            },
+        )
+        elements = parse_osm_api_map_response(response.body)
+        osm_data_timestamp = None
+        artifacts = [
+            ("osm_api_request.url", query.encode("utf-8")),
+            ("osm_api_response.osm", response.body),
+        ]
+        source_name = "OpenStreetMap API map endpoint"
+        source_urls = [query]
+        source_format = "osm_api_xml"
+    else:
+        raise ValueError("provider must be 'overpass' or 'osm-api'")
 
     retrieved_at_utc = response.retrieved_at_utc
-    artifacts = [
-        ("overpass_query.ql", query.encode("utf-8")),
-        ("overpass_response.json", response.body),
-    ]
     descriptors = response_bundle_descriptors(artifacts)
     bundle_hash = response_bundle_sha256(artifacts)
     run_started = datetime.now(timezone.utc)
@@ -300,11 +409,10 @@ def fetch_osm_roads(
             {
                 **descriptor,
                 "path": str(raw_path),
-                "artifact_type": "request" if filename.endswith(".ql") else "response",
+                "artifact_type": "request" if filename.endswith((".ql", ".url")) else "response",
             }
         )
 
-    elements = payload["elements"]
     accepted: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     seen_way_ids: set[int] = set()
@@ -351,14 +459,15 @@ def fetch_osm_roads(
         "data_domain": "geospatial_context",
         "acquisition_status": "complete",
         "is_complete": True,
-        "source_name": "OpenStreetMap via Overpass API",
+        "source_name": source_name,
+        "source_format": source_format,
         "dataset_identifier": "OSM highway ways",
         "dataset_version": osm_data_timestamp,
         "license": "ODbL-1.0",
         "attribution": "© OpenStreetMap contributors",
         "license_url": "https://opendatacommons.org/licenses/odbl/1-0/",
         "attribution_url": "https://www.openstreetmap.org/copyright",
-        "source_urls": [OVERPASS_URL],
+        "source_urls": source_urls,
         "query": query,
         "bbox_south_west_north_east": bbox.as_list(),
         "coordinate_reference": "WGS84 (EPSG:4326)",

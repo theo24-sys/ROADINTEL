@@ -136,6 +136,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="WGS84 coordinates contained within the configured Kenya bounds",
     )
     osm_parser.add_argument(
+        "--provider",
+        choices=("overpass", "osm-api"),
+        default="overpass",
+        help="source endpoint and response format (default: overpass)",
+    )
+    osm_parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("data"),
@@ -227,6 +233,7 @@ def main() -> int:
                 args.output_dir,
                 timeout=args.timeout,
                 max_retries=args.retries,
+                provider=args.provider,
             )
         elif args.command == "load-osm-roads":
             connection_string = os.environ.get("ROADINTEL_DATABASE_URL")

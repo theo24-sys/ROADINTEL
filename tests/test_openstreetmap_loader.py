@@ -18,12 +18,12 @@ from roadintel.loaders.openstreetmap_roads import (
 
 
 class FakeHttpResponse(io.BytesIO):
-    def __init__(self, body: bytes):
+    def __init__(self, body: bytes, content_type: str = "application/json"):
         super().__init__(body)
         self.status = 200
         self.headers = {
             "Content-Length": str(len(body)),
-            "Content-Type": "application/json",
+            "Content-Type": content_type,
         }
 
 
@@ -59,6 +59,29 @@ def build_osm_run(root: Path) -> Path:
         result = fetch_osm_roads(
             BoundingBox.parse("-1.5,36.6,-1.2,37.0"),
             root / "output",
+        )
+    return result.staging_directory / "manifest.json"
+
+
+def build_osm_api_run(root: Path) -> Path:
+    body = b"""<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="test">
+  <node id="10" lat="-1.3" lon="36.7" user="Public contributor" uid="123" />
+  <node id="11" lat="-1.31" lon="36.8" user="Public contributor" uid="123" />
+  <way id="20" user="Public contributor" uid="123">
+    <nd ref="10" /><nd ref="11" />
+    <tag k="highway" v="primary" />
+  </way>
+</osm>
+"""
+    with patch(
+        "roadintel.adapters.http.urlopen",
+        return_value=FakeHttpResponse(body, "application/xml"),
+    ):
+        result = fetch_osm_roads(
+            BoundingBox.parse("-1.5,36.6,-1.2,37.0"),
+            root / "osm-api-output",
+            provider="osm-api",
         )
     return result.staging_directory / "manifest.json"
 
@@ -131,6 +154,27 @@ class OpenStreetMapLoaderTests(unittest.TestCase):
         self.assertEqual(parameters[13], "© OpenStreetMap contributors")
         self.assertTrue(connection.committed)
         self.assertFalse(connection.rolled_back)
+
+    def test_upserts_ways_derived_from_verified_osm_api_xml(self) -> None:
+        manifest_path = build_osm_api_run(self.root)
+        cursor = FakeCursor()
+        connection = FakeConnection(cursor)
+
+        result = load_osm_manifest(
+            manifest_path,
+            "postgresql://local-test/roadintel",
+            connect=lambda _: connection,
+        )
+
+        self.assertEqual(result.rows_upserted, 1)
+        self.assertEqual(cursor.parameters[0][1], 20)
+        self.assertEqual(
+            cursor.parameters[0][3],
+            '{"type":"LineString","coordinates":[[36.7,-1.3],[36.8,-1.31]]}',
+        )
+        self.assertEqual(cursor.parameters[0][4].obj, {"highway": "primary"})
+        self.assertNotIn("user", cursor.parameters[0][14].obj)
+        self.assertTrue(connection.committed)
 
     def test_refuses_modified_staging_before_opening_database(self) -> None:
         manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
