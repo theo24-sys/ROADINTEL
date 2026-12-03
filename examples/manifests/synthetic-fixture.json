@@ -1,0 +1,23 @@
+{
+  "example_only": true,
+  "run_id": "synthetic-fixture-example",
+  "run_timestamp_utc": "2026-12-03T00:00:00+00:00",
+  "acquisition_timestamp_utc": "2026-12-03T00:00:00+00:00",
+  "source_name": "synthetic_test_fixture",
+  "dataset_identifier": "synthetic-only-not-world-bank",
+  "dataset_version": "synthetic-v1",
+  "source_url": null,
+  "source_file_sha256": "572cb3e5bb1871ca925581bfd8b78d934290a72a0d3517760662e687affe2b8c",
+  "schema_version": "roadintel-canonical-v1",
+  "pipeline_version": "0.1.0",
+  "source_file_name": "reported_crashes.csv",
+  "input_sha256": "572cb3e5bb1871ca925581bfd8b78d934290a72a0d3517760662e687affe2b8c",
+  "input_rows": 3,
+  "curated_rows": 3,
+  "quarantined_rows": 0,
+  "accepted_record_count": 3,
+  "rejected_record_count": 0,
+  "raw_snapshot": "data/raw/synthetic-fixture-example/input.csv",
+  "curated_output": "data/processed/synthetic-fixture-example/curated.csv",
+  "quarantine_output": "data/processed/synthetic-fixture-example/quarantine.csv"
+}

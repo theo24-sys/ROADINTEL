@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
-from roadintel.pipeline import InputSchemaError, run_pipeline
+from roadintel import __version__
+from roadintel.pipeline import (
+    CANONICAL_SCHEMA_VERSION,
+    InputSchemaError,
+    SourceProvenance,
+    run_pipeline,
+)
 
 
 class PipelineTests(unittest.TestCase):
@@ -72,6 +80,52 @@ class PipelineTests(unittest.TestCase):
         errors = (result.output_directory / "quarantine.csv").read_text(encoding="utf-8-sig")
         self.assertIn("latitude must be finite", errors)
         self.assertIn("longitude is outside", errors)
+
+    def test_manifest_records_source_provenance_and_record_counts(self) -> None:
+        self.write_input(
+            "source_id,crash_datetime,latitude,longitude\n"
+            "SYN-001,2024-06-12T08:30:00+03:00,-1.2,36.8\n"
+        )
+        provenance = SourceProvenance(
+            source_name="synthetic_test_fixture",
+            dataset_identifier="synthetic-only-not-world-bank",
+            dataset_version="synthetic-v1",
+        )
+
+        result = run_pipeline(self.input_path, self.root / "output", provenance)
+
+        manifest = json.loads((result.output_directory / "manifest.json").read_text())
+        self.assertEqual(manifest["source_name"], "synthetic_test_fixture")
+        self.assertEqual(
+            manifest["dataset_identifier"], "synthetic-only-not-world-bank"
+        )
+        self.assertEqual(
+            manifest["source_file_sha256"],
+            hashlib.sha256(self.input_path.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(manifest["schema_version"], CANONICAL_SCHEMA_VERSION)
+        self.assertEqual(manifest["pipeline_version"], __version__)
+        self.assertEqual(manifest["accepted_record_count"], 1)
+        self.assertEqual(manifest["rejected_record_count"], 0)
+        self.assertIsNotNone(datetime.fromisoformat(manifest["acquisition_timestamp_utc"]))
+
+    def test_checked_in_example_manifest_matches_synthetic_fixture(self) -> None:
+        project_root = Path(__file__).resolve().parents[1]
+        fixture_path = project_root / "data" / "sample" / "reported_crashes.csv"
+        manifest_path = (
+            project_root / "examples" / "manifests" / "synthetic-fixture.json"
+        )
+
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertTrue(manifest["example_only"])
+        self.assertEqual(
+            manifest["source_file_sha256"],
+            hashlib.sha256(fixture_path.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(manifest["dataset_identifier"], "synthetic-only-not-world-bank")
+        self.assertEqual(manifest["accepted_record_count"], 3)
+        self.assertEqual(manifest["rejected_record_count"], 0)
 
 
 if __name__ == "__main__":

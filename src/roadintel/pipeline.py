@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from roadintel import __version__
+
 
 REQUIRED_COLUMNS = ("source_id", "crash_datetime", "latitude", "longitude")
 OPTIONAL_COLUMNS = ("severity", "county", "road_name", "source")
@@ -31,6 +33,7 @@ KENYA_BOUNDS = {
     "longitude_min": 33.5,
     "longitude_max": 42.5,
 }
+CANONICAL_SCHEMA_VERSION = "roadintel-canonical-v1"
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,14 @@ class PipelineResult:
     curated_rows: int
     quarantined_rows: int
     output_directory: Path
+
+
+@dataclass(frozen=True)
+class SourceProvenance:
+    source_name: str
+    dataset_identifier: str | None = None
+    dataset_version: str | None = None
+    source_url: str | None = None
 
 
 class InputSchemaError(ValueError):
@@ -131,10 +142,15 @@ def _write_csv(path: Path, fieldnames: tuple[str, ...], rows: list[dict[str, Any
         writer.writerows(rows)
 
 
-def run_pipeline(input_path: Path, output_root: Path) -> PipelineResult:
+def run_pipeline(
+    input_path: Path,
+    output_root: Path,
+    provenance: SourceProvenance | None = None,
+) -> PipelineResult:
     """Snapshot and process a source CSV into curated and quarantine outputs."""
     input_path = input_path.expanduser().resolve()
     output_root = output_root.expanduser().resolve()
+    provenance = provenance or SourceProvenance(source_name="local_csv")
     if not input_path.is_file():
         raise FileNotFoundError(f"Input CSV does not exist: {input_path}")
 
@@ -187,11 +203,21 @@ def run_pipeline(input_path: Path, output_root: Path) -> PipelineResult:
     manifest = {
         "run_id": run_id,
         "run_timestamp_utc": run_time.isoformat(),
+        "acquisition_timestamp_utc": run_time.isoformat(),
+        "source_name": provenance.source_name,
+        "dataset_identifier": provenance.dataset_identifier,
+        "dataset_version": provenance.dataset_version,
+        "source_url": provenance.source_url,
+        "source_file_sha256": input_hash,
+        "schema_version": CANONICAL_SCHEMA_VERSION,
+        "pipeline_version": __version__,
         "source_file_name": input_path.name,
         "input_sha256": input_hash,
         "input_rows": len(input_rows),
         "curated_rows": len(curated),
         "quarantined_rows": len(quarantined),
+        "accepted_record_count": len(curated),
+        "rejected_record_count": len(quarantined),
         "raw_snapshot": str(raw_directory / "input.csv"),
         "curated_output": str(run_directory / "curated.csv"),
         "quarantine_output": str(run_directory / "quarantine.csv"),

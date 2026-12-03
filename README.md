@@ -1,8 +1,8 @@
 # ROADINTEL
 
-ROADINTEL is a portfolio project for reproducible road-safety data engineering in Kenya. The first milestone is deliberately small: ingest a CSV of reported crashes, preserve the original file, validate and standardize records, and write curated and quarantined outputs with a run manifest.
+ROADINTEL is a portfolio project for reproducible road-safety data engineering in Kenya. It keeps event-level crash reports, national-level indicators, and geospatial/environmental context as separate data domains with separate ingestion paths.
 
-> **Data note:** No external crash dataset is included or used yet. `data/sample/reported_crashes.csv` contains invented demonstration records; they are not real crash reports and must not be used to draw conclusions about road safety.
+> **Data note:** No external crash dataset is included or used yet. `data/sample/reported_crashes.csv` contains invented demonstration records; they are not real crash reports and must not be used to draw conclusions about road safety. The World Bank indicator adapter described below fetches national annual observations; it does not create crash events.
 
 ## Current scope
 
@@ -10,9 +10,60 @@ ROADINTEL is a portfolio project for reproducible road-safety data engineering i
 - Immutable raw input snapshots identified by a content hash.
 - Required-field, timestamp, coordinate-range, and per-file source-ID duplicate checks.
 - Curated CSV, quarantined CSV, and JSON run manifest.
-- Optional PostgreSQL/PostGIS service and starter schema for the next milestone.
+- A separate World Bank API adapter and staging output for one national road-mortality indicator.
+- Optional PostgreSQL/PostGIS service and starter schemas; indicator CSVs are not yet loaded into PostgreSQL.
 
-This MVP analyzes reported records only. It does not estimate actual crash incidence, exposure-adjusted risk, causation, or future accident probability.
+The crash CSV flow processes reported records only. It does not estimate actual crash incidence, exposure-adjusted risk, causation, or future accident probability.
+
+## Keep the data domains separate
+
+| Domain | Record level | Status |
+|---|---|---|
+| Crash events | Individual reported crash records with event dates and locations | Dataset access and source schema pending; the current CSV flow uses only clearly synthetic fixtures |
+| National indicators | Annual country-level road mortality observations | World Bank indicator adapter implemented; these are not individual crashes |
+| Geospatial/environmental context | Road geometry and weather/context observations | Future OpenStreetMap and NASA POWER adapters; not implemented |
+
+These domains must not be joined by treating a national annual rate as a crash event. Any later analytical integration will need explicit geographic and temporal rules.
+
+## Crash microdata access
+
+The candidate source is the [World Bank Microdata Library study](https://microdata.worldbank.org/index.php/catalog/6249), reference `KEN_2012-2023_RTC_v01_M`, DOI [10.48529/ZJMW-PJ61](https://doi.org/10.48529/ZJMW-PJ61). Its metadata describes crowdsourced Ma3Route crash reports for Kenya, with coverage primarily in Nairobi, from August 2012 to July 2023.
+
+The catalog's **Get Microdata** route requires login to request access to licensed data. The publicly visible record does not identify a specific redistribution license, source data filename, data-file format, or exact variable names. Its PDF, DDI/XML, and JSON links describe metadata formats; they do not establish the microdata file format. Therefore ROADINTEL does not yet include a crash-microdata adapter or claim a verified column mapping. Do not ingest or redistribute the restricted file until access and its exact terms are confirmed.
+
+See the [dataset investigation report](docs/worldbank_dataset_investigation.md) for verified metadata, citations, and unresolved items. A synthetic manifest example is available at [examples/manifests/synthetic-fixture.json](examples/manifests/synthetic-fixture.json); it does not represent the World Bank dataset.
+
+The catalog requests citation of both the dataset and its related paper:
+
+- Milusheva, S. (2024). *Road Traffic Crashes 2012-2023* [Dataset]. World Bank, Development Data Group. [https://doi.org/10.48529/ZJMW-PJ61](https://doi.org/10.48529/ZJMW-PJ61)
+- Milusheva, S., Marty, R., Bedoya, G., Williams, S., Resor, E., et al. (2021). “Applying machine learning and geolocation techniques to social media data (Twitter) to develop a resource for urban planning.” *PLOS ONE*, 16(2), e0244317. [https://doi.org/10.1371/journal.pone.0244317](https://doi.org/10.1371/journal.pone.0244317)
+
+## National road-mortality indicator
+
+The independent `worldbank-indicator` adapter fetches the World Bank Indicators API series `SH.STA.TRAF.P5`, **Mortality caused by road traffic injury (per 100,000 population)**, for Kenya (`KEN`). Its source organization is WHO's Global Health Observatory; the World Bank API source is World Development Indicators. The [Indicators API documentation](https://datahelpdesk.worldbank.org/knowledgebase/articles/889392-about-the-indicators-api-documentation) describes the API and states that API keys are not required.
+
+This is an annual, country-level mortality indicator, not crash-event data or a count of records from the candidate crash dataset. At verification on 2026-12-03, the API returned 66 annual observations, including 46 nulls, and reported `lastupdated` as 2026-11-11; values for 2020-2025 were null, with 2019 the latest non-null year. API contents can change. Null observations are retained as missing values, never changed to zero or interpolated. The API's `unit` field is preserved as returned (it may be blank); the indicator name and source note carry the published per-100,000 interpretation.
+
+Run the adapter from the project root (requires internet access):
+
+```powershell
+.\.venv\Scripts\python.exe -m roadintel.cli worldbank-indicator
+```
+
+Outputs are separated from crash data:
+
+```text
+data\
+  raw\worldbank_indicators\<run-id>\       # exact API JSON response pages
+  staging\worldbank_indicators\<run-id>\
+    records.csv
+    rejected.csv
+    manifest.json
+```
+
+The manifest records the indicator and domain, API source metadata, response-bundle SHA-256, acquisition time, schema and pipeline versions, and input/accepted/rejected counts. Malformed rows are written to `rejected.csv`; duplicate indicator-country-year observations are not silently dropped. The separate `stg_world_bank_national_indicator` table in `sql/init.sql` is a schema only; no database loader is implemented. Generated `data\raw` and `data\staging` outputs are Git-ignored.
+
+Attribute the series to the World Bank's World Development Indicators and its stated source organization, WHO Global Health Observatory. The adapter retains the API's source note and organization in each staged row. This project does not assert a particular redistribution license for the third-party source data; check the applicable World Bank and WHO terms before publishing or redistributing observations.
 
 ## Run locally
 
@@ -45,7 +96,7 @@ data/
     manifest.json
 ```
 
-The manifest records the input SHA-256, run time, record counts, and output paths. The original source file is copied byte-for-byte into the raw folder before processing.
+The crash CSV manifest records source provenance, the input SHA-256, acquisition time (when ROADINTEL snapshots the supplied file), schema and pipeline versions, accepted/rejected counts, and output paths. The original source file is copied byte-for-byte into the raw folder before processing. See [the synthetic manifest example](examples/manifests/synthetic-fixture.json).
 
 ## Input CSV format
 
@@ -74,17 +125,17 @@ Docker and Docker Compose are required only for this optional service. Before st
 docker compose up -d
 ```
 
-The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The starter schema is in `sql\init.sql`; the first pipeline milestone writes portable CSV outputs and does not yet load the warehouse. It keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
+The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; the pipelines write portable CSV outputs and do not yet load either domain into PostgreSQL. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
 
 Stop the service with `docker compose down`. To preserve its local database volume, do not add `-v`.
 
 ## Next milestones
 
-1. Verify the selected public crash dataset's license, fields, coverage, and geographic quality before using real data.
-2. Add a source-specific adapter and documented provenance for that dataset.
-3. Add tests for source-specific transformations and database loading.
-4. Load validated records into PostGIS and add spatial/temporal analysis.
-5. Add a focused dashboard after the pipeline and analytical limits are clear.
+1. Resolve licensed access, exact schema, and redistribution terms for authorized crash-event data.
+2. Add separate adapters for geospatial/environmental context and document their provenance.
+3. Add database loaders for each domain without conflating indicator rows and crash events.
+4. Add spatial/temporal analysis with documented limits and evaluation.
+5. Add a focused dashboard only after the pipelines and analytical limits are clear.
 
 Do not commit restricted source data or present synthetic fixtures as observations.
 
