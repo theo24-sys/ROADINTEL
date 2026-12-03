@@ -2,7 +2,7 @@
 
 ROADINTEL is a portfolio project for reproducible road-safety data engineering in Kenya. The first milestone is deliberately small: ingest a CSV of reported crashes, preserve the original file, validate and standardize records, and write curated and quarantined outputs with a run manifest.
 
-> **Data note:** `data/sample/reported_crashes.csv` contains invented demonstration records. They are not real crash reports and must not be used to draw conclusions about road safety.
+> **Data note:** No external crash dataset is included or used yet. `data/sample/reported_crashes.csv` contains invented demonstration records; they are not real crash reports and must not be used to draw conclusions about road safety.
 
 ## Current scope
 
@@ -68,13 +68,13 @@ The test command is included in the setup sequence above. The project uses Pytho
 
 ## Optional PostGIS
 
-Docker and Docker Compose are required only for this optional service:
+Docker and Docker Compose are required only for this optional service. Before starting it, create a local `.env` file beside `docker-compose.yml` containing a new local-only `POSTGRES_PASSWORD` value. `.env` is ignored by Git; do not commit it.
 
 ```powershell
 docker compose up -d
 ```
 
-The database listens on `localhost:5432` with the local-development credentials in `docker-compose.yml`. Do not reuse these credentials outside local development. The starter schema is in `sql\init.sql`; the first pipeline milestone writes portable CSV outputs and does not yet load the warehouse. It keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
+The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The starter schema is in `sql\init.sql`; the first pipeline milestone writes portable CSV outputs and does not yet load the warehouse. It keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
 
 Stop the service with `docker compose down`. To preserve its local database volume, do not add `-v`.
 
@@ -87,3 +87,7 @@ Stop the service with `docker compose down`. To preserve its local database volu
 5. Add a focused dashboard after the pipeline and analytical limits are clear.
 
 Do not commit restricted source data or present synthetic fixtures as observations.
+
+## License
+
+The ROADINTEL project code is licensed under the MIT License; see `LICENSE`. This license does not grant rights to any external datasets added in the future. Follow each dataset's own license and attribution requirements before redistributing it.

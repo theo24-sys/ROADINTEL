@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: roadintel
       POSTGRES_USER: roadintel
-      POSTGRES_PASSWORD: roadintel_local_only
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local .env file}
     ports:
       - "5432:5432"
     volumes:
