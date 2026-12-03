@@ -1,0 +1,89 @@
+# ROADINTEL data dictionary
+
+ROADINTEL keeps event-level crashes, country-level indicators, and road-network context in separate adapters and outputs; where implemented, database staging tables remain domain-specific.
+
+## HDX source-row coverage profile
+
+Source: the archived [HDX Kenya Road Accidents database](https://data.humdata.org/dataset/kenya-road-accidents-database), resource `kenya-accidents-database.xlsx`. HDX metadata identifies NTSA as the source and lists CC BY. The workbook contains direct identifiers and free-text incident details, so ROADINTEL does not preserve the raw workbook or row-level contents. The adapter writes `year_counts.csv` and `rejected.csv`; invalid rows are identified only by sheet and row number.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `observation_year` | integer | Year parsed from the workbook's `Date DD/MM/YYYY` column |
+| `source_record_count` | integer | Count of accepted workbook rows for that year; not crash, victim, or fatality count |
+| `run_id` | text | Unique local staging run |
+| `source_file_sha256` | 64-character hash | SHA-256 of the supplied workbook; the workbook itself is not copied into ROADINTEL output |
+
+The source has no verified stable record identifier or coordinates. Its 2017 worksheet dates conflict with the catalog metadata period. The adapter does not infer timestamps, severity, coordinates, cause-code meaning, or event identity. See the [HDX investigation report](hdx_dataset_investigation.md).
+
+## World Bank national indicator
+
+Source: World Bank Indicators API v2, indicator `SH.STA.TRAF.P5`, country `KEN`. Its indicator source is World Development Indicators and its stated source organization is WHO Global Health Observatory.
+
+The adapter writes `records.csv` and loads only these records to `stg_world_bank_national_indicator`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `country_iso3` | text | API country code; required to be `KEN` |
+| `country_iso2` | text | Country identifier returned by the API |
+| `country_name` | text | Country name returned by the API |
+| `indicator_code` | text | API series code, `SH.STA.TRAF.P5` |
+| `indicator_name` | text | API indicator label |
+| `observation_year` | integer | Four-digit annual observation year |
+| `value` / `indicator_value` | numeric, nullable | API value; null is an accepted missing observation, not zero |
+| `value_is_missing` | boolean | Explicit null marker for `value` |
+| `unit` | text, nullable | API unit field, preserved as represented in the raw observation |
+| `observation_status` | text, nullable | API `obs_status` field |
+| `decimal_places` | integer, nullable | API `decimal` field |
+| `api_source_id` | text | Indicator source identifier returned by metadata |
+| `api_source_name` | text | Indicator source name returned by metadata |
+| `source_note` | text | API-provided indicator note |
+| `source_organization` | text | API-provided source organization |
+| `api_last_updated` | date, nullable | API pagination metadata `lastupdated` |
+| `acquired_at_utc` / `acquired_at` | timestamp with time zone | ROADINTEL retrieval time |
+| `run_id` | text | Unique acquisition identifier; same-run reloads upsert |
+| `source_response_sha256` | 64-character hash | Deterministic bundle hash described below |
+| `raw_observation` | JSON / JSONB | Original observation object, including source nulls |
+
+This is a national annual mortality rate, not an individual crash count. The API's `unit` may be blank; ROADINTEL does not fill it from the indicator label. See the [README](../README.md) for the observation vintage and attribution caveat.
+
+## OpenStreetMap road ways
+
+Source: OpenStreetMap highway ways retrieved from the Overpass API for one explicitly supplied bounding box contained within the configured broad Kenya bounds. There is no implicit country-wide request. Output is written to `roads.csv`; the PostGIS staging table is `stg_osm_road_segment` (an OSM database loader is not yet implemented).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `osm_way_id` | integer | OSM way identifier returned by Overpass |
+| `highway` | text | Original OSM `highway` tag |
+| `geometry_geojson` / `geometry` | GeoJSON / LineString | WGS84 geometry; GeoJSON coordinate order is `[longitude, latitude]` |
+| `tags_json` / `tags` | JSON / JSONB | Original way tags; tag names and values are not guessed or normalized |
+| `osm_data_timestamp` | timestamp with time zone, nullable | Overpass `timestamp_osm_base`, when supplied |
+| `bbox_south`, `bbox_west`, `bbox_north`, `bbox_east` | numeric | Query bounding box in WGS84 |
+| `retrieved_at_utc` / `retrieved_at` | timestamp with time zone | ROADINTEL retrieval time |
+| `run_id` | text | Acquisition identifier |
+| `source_response_sha256` | 64-character hash | Hash of the ordered query and response bundle |
+| `raw_element` | JSON / JSONB | Original OSM way object from the response |
+| `license`, `attribution` | text | ODbL and OpenStreetMap contributor attribution, stored with the DB staging record |
+
+Ways are not clipped to the bounding box: a selected way can include coordinates outside it. The bbox records the query area, not a geometry clipping operation. Invalid ways are written to `rejected.csv`; malformed or failed API responses do not produce a successful manifest.
+
+OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike obligations before redistributing a derived database.
+
+## Response-bundle integrity
+
+The World Bank bundle is the ordered list of exact metadata/observation response files. The OSM bundle is the exact Overpass query followed by its response. The manifest stores each artifact's byte count and individual SHA-256. `source_response_sha256` is computed by:
+
+1. Building ordered descriptors with `filename`, `size_bytes`, and the file's SHA-256.
+2. Serializing the descriptor list as UTF-8 JSON with sorted object keys, no optional whitespace, and ASCII escaping.
+3. Hashing those canonical JSON bytes with SHA-256.
+
+HTTP status, an allowlist of non-sensitive response headers, attempt history, attempt count, and retrieval timestamps are recorded alongside artifacts but are deliberately excluded from the bundle hash. This makes the payload hash reproducible while retaining retrieval evidence. API requests have a per-attempt timeout, bounded retries with backoff, and a 50 MiB response limit. A World Bank run is written to staging only after every declared page is retrieved, pagination metadata remains consistent, and the number of records equals the API's declared total. Incomplete acquisitions raise an error and do not create a staging manifest.
+
+## Domain boundaries
+
+| Domain | PostgreSQL staging target | Integration status |
+|---|---|---|
+| Crash events | Existing crash/fact schema; no real source loaded | Blocked pending usable event-level records with verified schema and terms; HDX output is only source-row coverage |
+| National indicators | `stg_world_bank_national_indicator` | Loader implemented; annual aggregates remain separate from events |
+| Geospatial context | `stg_osm_road_segment` | Bounded API adapter and schema implemented; loader not implemented |
+
+Do not treat annual mortality values as crash events or join them to OSM ways as if they were route-specific risk measures.

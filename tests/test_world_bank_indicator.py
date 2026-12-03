@@ -16,8 +16,19 @@ from roadintel.adapters.world_bank_indicator import (
 )
 
 
-def api_response(payload: object) -> io.BytesIO:
-    return io.BytesIO(json.dumps(payload).encode("utf-8"))
+class FakeHttpResponse(io.BytesIO):
+    def __init__(self, body: bytes):
+        super().__init__(body)
+        self.status = 200
+        self.headers = {
+            "Content-Length": str(len(body)),
+            "Content-Type": "application/json",
+            "ETag": '"synthetic-fixture"',
+        }
+
+
+def api_response(payload: object) -> FakeHttpResponse:
+    return FakeHttpResponse(json.dumps(payload).encode("utf-8"))
 
 
 def indicator_metadata_response() -> list[object]:
@@ -91,7 +102,7 @@ class WorldBankIndicatorTests(unittest.TestCase):
         ]
 
         with patch(
-            "roadintel.adapters.world_bank_indicator.urlopen",
+            "roadintel.adapters.http.urlopen",
             side_effect=responses,
         ) as mocked_urlopen:
             result = fetch_kenya_road_mortality_indicator(self.root / "output")
@@ -157,8 +168,21 @@ class WorldBankIndicatorTests(unittest.TestCase):
         self.assertEqual(manifest["page_count"], 2)
         self.assertEqual(manifest["accepted_record_count"], 2)
         self.assertEqual(manifest["rejected_record_count"], 2)
+        self.assertEqual(manifest["acquisition_status"], "complete")
+        self.assertTrue(manifest["is_complete"])
+        self.assertEqual(manifest["expected_record_count"], 4)
+        self.assertEqual(manifest["downloaded_record_count"], 4)
         self.assertEqual(len(manifest["raw_artifacts"]), 3)
         self.assertEqual(len(manifest["source_urls"]), 3)
+        self.assertEqual(
+            manifest["http_responses"][0]["http_status"],
+            200,
+        )
+        self.assertEqual(
+            manifest["http_responses"][0]["response_headers"]["etag"],
+            '"synthetic-fixture"',
+        )
+        self.assertTrue(manifest["http_responses"][0]["retrieved_at_utc"])
         self.assertTrue((raw_directory / "observations_page_002.json").is_file())
         self.assertEqual(
             manifest["raw_artifacts"][0]["sha256"],
@@ -180,7 +204,7 @@ class WorldBankIndicatorTests(unittest.TestCase):
             ],
         ]
         with patch(
-            "roadintel.adapters.world_bank_indicator.urlopen",
+            "roadintel.adapters.http.urlopen",
             side_effect=[
                 api_response(indicator_metadata_response()),
                 api_response(payload),
@@ -197,6 +221,30 @@ class WorldBankIndicatorTests(unittest.TestCase):
         self.assertIn("value field is missing", rejected_text)
         self.assertIn("country ISO3", rejected_text)
         self.assertIn("indicator code", rejected_text)
+
+    def test_incomplete_pagination_never_emits_a_complete_run(self) -> None:
+        first_page = [
+            {"page": 1, "pages": 2, "total": 2, "lastupdated": "2026-11-11"},
+            [observation("2020", 1.0)],
+        ]
+        second_page = [
+            {"page": 2, "pages": 2, "total": 2, "lastupdated": "2026-11-11"},
+            [],
+        ]
+        output_root = self.root / "output"
+        with patch(
+            "roadintel.adapters.http.urlopen",
+            side_effect=[
+                api_response(indicator_metadata_response()),
+                api_response(first_page),
+                api_response(second_page),
+            ],
+        ):
+            with self.assertRaisesRegex(ValueError, "does not match pagination"):
+                fetch_kenya_road_mortality_indicator(output_root)
+
+        self.assertFalse((output_root / "staging").exists())
+        self.assertFalse((output_root / "raw").exists())
 
 
 if __name__ == "__main__":

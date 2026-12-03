@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
+from roadintel.adapters.hdx_kenya_accidents import stage_hdx_kenya_accidents
+from roadintel.adapters.openstreetmap_roads import (
+    BoundingBox,
+    fetch_osm_roads,
+)
 from roadintel.adapters.world_bank_indicator import (
     fetch_kenya_road_mortality_indicator,
+)
+from roadintel.loaders.world_bank_indicator import (
+    PostgresLoadError,
+    load_indicator_manifest,
 )
 from roadintel.pipeline import run_pipeline
 
@@ -41,6 +51,68 @@ def build_parser() -> argparse.ArgumentParser:
         default=30.0,
         help="HTTP timeout in seconds (default: 30)",
     )
+    indicator_parser.add_argument(
+        "--retries",
+        type=int,
+        default=3,
+        help="maximum retries for transient HTTP failures (default: 3)",
+    )
+
+    load_parser = subparsers.add_parser(
+        "load-worldbank-indicator",
+        help="transactionally load a complete indicator run into PostgreSQL",
+    )
+    load_parser.add_argument(
+        "manifest",
+        type=Path,
+        help="path to the indicator run manifest",
+    )
+
+    hdx_parser = subparsers.add_parser(
+        "hdx-kenya-accidents",
+        help="create privacy-minimized annual row counts from the HDX workbook",
+    )
+    hdx_parser.add_argument("input", type=Path, help="path to the HDX .xlsx workbook")
+    hdx_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("data"),
+        help="root directory for staging outputs (default: data)",
+    )
+    hdx_parser.add_argument(
+        "--acquired-at-utc",
+        help="optional ISO-8601 acquisition timestamp with timezone",
+    )
+
+    osm_parser = subparsers.add_parser(
+        "openstreetmap-roads",
+        help="fetch OSM highway ways for an explicit bounded Kenya area",
+    )
+    osm_parser.add_argument(
+        "--bbox",
+        type=BoundingBox.parse,
+        required=True,
+        metavar="SOUTH,WEST,NORTH,EAST",
+        help="WGS84 coordinates contained within the configured Kenya bounds",
+    )
+    osm_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("data"),
+        help="root directory for raw and staging outputs (default: data)",
+    )
+    osm_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="HTTP timeout in seconds (default: 60)",
+    )
+    osm_parser.add_argument(
+        "--retries",
+        type=int,
+        default=2,
+        help="maximum retries for transient HTTP failures (default: 2)",
+    )
     return parser
 
 
@@ -49,12 +121,33 @@ def main() -> int:
     try:
         if args.command == "run":
             result = run_pipeline(args.input, args.output_dir)
-        else:
+        elif args.command == "worldbank-indicator":
             result = fetch_kenya_road_mortality_indicator(
                 args.output_dir,
                 timeout=args.timeout,
+                max_retries=args.retries,
             )
-    except (OSError, ValueError) as error:
+        elif args.command == "load-worldbank-indicator":
+            connection_string = os.environ.get("ROADINTEL_DATABASE_URL")
+            if not connection_string:
+                raise ValueError(
+                    "Set ROADINTEL_DATABASE_URL to your PostgreSQL connection string"
+                )
+            result = load_indicator_manifest(args.manifest, connection_string)
+        elif args.command == "openstreetmap-roads":
+            result = fetch_osm_roads(
+                args.bbox,
+                args.output_dir,
+                timeout=args.timeout,
+                max_retries=args.retries,
+            )
+        else:
+            result = stage_hdx_kenya_accidents(
+                args.input,
+                args.output_dir,
+                acquisition_timestamp_utc=args.acquired_at_utc,
+            )
+    except (OSError, ValueError, PostgresLoadError) as error:
         print(f"ROADINTEL error: {error}", file=sys.stderr)
         return 1
 
@@ -65,11 +158,28 @@ def main() -> int:
             f"{result.quarantined_rows} quarantined"
         )
         print(f"Outputs: {result.output_directory}")
-    else:
+    elif args.command == "worldbank-indicator":
         print(
             f"Observations: {result.input_record_count} input, "
             f"{result.accepted_record_count} accepted, "
             f"{result.rejected_record_count} rejected"
+        )
+        print(f"Staging outputs: {result.staging_directory}")
+    elif args.command == "load-worldbank-indicator":
+        print(f"Rows upserted: {result.rows_upserted}")
+    elif args.command == "openstreetmap-roads":
+        print(
+            f"Records: {result.input_record_count} input, "
+            f"{result.accepted_record_count} accepted, "
+            f"{result.rejected_record_count} rejected"
+        )
+        print(f"Staging outputs: {result.staging_directory}")
+    else:
+        print(
+            f"Workbook rows: {result.input_record_count} input, "
+            f"{result.accepted_record_count} accepted, "
+            f"{result.rejected_record_count} rejected, "
+            f"{result.ignored_blank_row_count} blank rows ignored"
         )
         print(f"Staging outputs: {result.staging_directory}")
     return 0

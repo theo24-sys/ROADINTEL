@@ -11,9 +11,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 from roadintel import __version__
+from roadintel.adapters.http import HttpResponse, request_bytes
+from roadintel.adapters.provenance import (
+    RESPONSE_BUNDLE_HASH_ALGORITHM,
+    response_bundle_descriptors,
+    response_bundle_sha256,
+)
 
 
 API_ROOT = "https://api.worldbank.org/v2"
@@ -62,21 +67,25 @@ class WorldBankIndicatorResult:
     staging_directory: Path
 
 
-def _request_json(url: str, timeout: float) -> tuple[bytes, Any]:
-    request = Request(
+def _request_json(
+    url: str,
+    timeout: float,
+    max_retries: int,
+) -> tuple[HttpResponse, Any]:
+    response = request_bytes(
         url,
+        timeout=timeout,
+        max_retries=max_retries,
         headers={
             "Accept": "application/json",
             "User-Agent": f"ROADINTEL/{__version__}",
         },
     )
-    with urlopen(request, timeout=timeout) as response:
-        body = response.read()
     try:
-        payload = json.loads(body)
+        payload = json.loads(response.body)
     except json.JSONDecodeError as error:
         raise WorldBankApiError(f"World Bank API returned invalid JSON: {url}") from error
-    return body, payload
+    return response, payload
 
 
 def _unpack_response(payload: Any, url: str) -> tuple[dict[str, Any], list[Any]]:
@@ -209,19 +218,35 @@ def _write_csv(path: Path, columns: tuple[str, ...], rows: list[dict[str, Any]])
         writer.writerows(rows)
 
 
+def _http_response_metadata(response: HttpResponse) -> dict[str, Any]:
+    return {
+        "url": response.url,
+        "http_status": response.status,
+        "response_headers": response.headers,
+        "retrieved_at_utc": response.retrieved_at_utc,
+        "attempt_count": response.attempts,
+        "attempt_history": response.attempt_history,
+        "response_bytes": len(response.body),
+    }
+
+
 def fetch_kenya_road_mortality_indicator(
     output_root: Path,
     timeout: float = 30.0,
+    max_retries: int = 3,
 ) -> WorldBankIndicatorResult:
     """Fetch and stage annual Kenya observations without treating them as crash events."""
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be a finite number greater than zero")
-
     output_root = output_root.expanduser().resolve()
     acquisition_time = datetime.now(timezone.utc)
     acquired_at_utc = acquisition_time.isoformat()
 
-    metadata_body, metadata_payload = _request_json(INDICATOR_METADATA_URL, timeout)
+    metadata_response, metadata_payload = _request_json(
+        INDICATOR_METADATA_URL,
+        timeout,
+        max_retries,
+    )
     _, metadata_records = _unpack_response(metadata_payload, INDICATOR_METADATA_URL)
     indicator_metadata = next(
         (
@@ -236,18 +261,23 @@ def fetch_kenya_road_mortality_indicator(
     ):
         raise WorldBankApiError("Indicator metadata did not contain the requested indicator")
 
-    artifacts: list[tuple[str, bytes]] = [("indicator_metadata.json", metadata_body)]
+    artifacts: list[tuple[str, HttpResponse]] = [
+        ("indicator_metadata.json", metadata_response)
+    ]
     input_records: list[Any] = []
     page = 1
     expected_pages: int | None = None
     expected_total: int | None = None
     api_last_updated: str | None = None
     observation_urls: list[str] = []
+    response_metadata: list[dict[str, Any]] = [
+        _http_response_metadata(metadata_response)
+    ]
     while expected_pages is None or page <= expected_pages:
         query = urlencode({"format": "json", "per_page": PAGE_SIZE, "page": page})
         url = f"{OBSERVATIONS_URL}?{query}"
         observation_urls.append(url)
-        body, payload = _request_json(url, timeout)
+        response, payload = _request_json(url, timeout, max_retries)
         pagination, records = _unpack_response(payload, url)
         try:
             response_page = int(pagination["page"])
@@ -256,21 +286,29 @@ def fetch_kenya_road_mortality_indicator(
             raise WorldBankApiError("World Bank API pagination metadata is invalid") from error
         if response_page != page or response_pages < 1:
             raise WorldBankApiError("World Bank API returned inconsistent pagination metadata")
+        try:
+            page_total = int(pagination["total"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise WorldBankApiError(
+                "World Bank API total-record metadata is invalid"
+            ) from error
         if expected_pages is None:
             expected_pages = response_pages
-            try:
-                expected_total = int(pagination["total"])
-            except (KeyError, TypeError, ValueError) as error:
-                raise WorldBankApiError(
-                    "World Bank API total-record metadata is invalid"
-                ) from error
+            expected_total = page_total
             if expected_total < 0:
                 raise WorldBankApiError("World Bank API total-record count is negative")
             last_updated = pagination.get("lastupdated")
             api_last_updated = last_updated if isinstance(last_updated, str) else None
-        elif response_pages != expected_pages:
-            raise WorldBankApiError("World Bank API page count changed during retrieval")
-        artifacts.append((f"observations_page_{page:03d}.json", body))
+        elif (
+            response_pages != expected_pages
+            or page_total != expected_total
+            or pagination.get("lastupdated") != api_last_updated
+        ):
+            raise WorldBankApiError(
+                "World Bank API metadata changed during paginated retrieval"
+            )
+        artifacts.append((f"observations_page_{page:03d}.json", response))
+        response_metadata.append(_http_response_metadata(response))
         input_records.extend(records)
         page += 1
     if expected_total != len(input_records):
@@ -278,12 +316,9 @@ def fetch_kenya_road_mortality_indicator(
             "World Bank API record count does not match pagination metadata"
         )
 
-    response_digest = hashlib.sha256()
-    for filename, body in artifacts:
-        response_digest.update(filename.encode("utf-8"))
-        response_digest.update(b"\0")
-        response_digest.update(body)
-    response_hash = response_digest.hexdigest()
+    body_artifacts = [(filename, response.body) for filename, response in artifacts]
+    descriptors = response_bundle_descriptors(body_artifacts)
+    response_hash = response_bundle_sha256(body_artifacts)
     run_id = (
         f"{acquisition_time.strftime('%Y%m%dT%H%M%S%fZ')}_{response_hash[:12]}"
     )
@@ -294,14 +329,18 @@ def fetch_kenya_road_mortality_indicator(
     raw_directory.mkdir(parents=True, exist_ok=False)
     staging_directory.mkdir(parents=True, exist_ok=False)
 
-    raw_artifacts: list[dict[str, str]] = []
-    for filename, body in artifacts:
+    raw_artifacts: list[dict[str, Any]] = []
+    for (filename, response), descriptor in zip(artifacts, descriptors):
         raw_path = raw_directory / filename
-        raw_path.write_bytes(body)
+        raw_path.write_bytes(response.body)
         raw_artifacts.append(
             {
+                **descriptor,
                 "path": str(raw_path),
-                "sha256": hashlib.sha256(body).hexdigest(),
+                "http_status": response.status,
+                "response_headers": response.headers,
+                "retrieved_at_utc": response.retrieved_at_utc,
+                "attempt_count": response.attempts,
             }
         )
 
@@ -361,6 +400,12 @@ def fetch_kenya_road_mortality_indicator(
         else None,
         "source_urls": [INDICATOR_METADATA_URL, *observation_urls],
         "source_response_sha256": response_hash,
+        "bundle_hash_algorithm": RESPONSE_BUNDLE_HASH_ALGORITHM,
+        "acquisition_status": "complete",
+        "is_complete": True,
+        "expected_record_count": expected_total,
+        "downloaded_record_count": len(input_records),
+        "http_responses": response_metadata,
         "raw_artifacts": raw_artifacts,
         "schema_version": SCHEMA_VERSION,
         "pipeline_version": __version__,

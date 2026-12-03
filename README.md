@@ -2,7 +2,7 @@
 
 ROADINTEL is a portfolio project for reproducible road-safety data engineering in Kenya. It keeps event-level crash reports, national-level indicators, and geospatial/environmental context as separate data domains with separate ingestion paths.
 
-> **Data note:** No external crash dataset is included or used yet. `data/sample/reported_crashes.csv` contains invented demonstration records; they are not real crash reports and must not be used to draw conclusions about road safety. The World Bank indicator adapter described below fetches national annual observations; it does not create crash events.
+> **Data note:** `data/sample/reported_crashes.csv` contains invented demonstration records; they are not real crash reports and must not be used to draw conclusions about road safety. The public HDX workbook adapter produces privacy-minimized annual counts of source rows only; it does not produce crash counts or retain the workbook. The World Bank indicator adapter fetches national annual observations; it does not create crash events.
 
 ## Current scope
 
@@ -10,8 +10,10 @@ ROADINTEL is a portfolio project for reproducible road-safety data engineering i
 - Immutable raw input snapshots identified by a content hash.
 - Required-field, timestamp, coordinate-range, and per-file source-ID duplicate checks.
 - Curated CSV, quarantined CSV, and JSON run manifest.
-- A separate World Bank API adapter and staging output for one national road-mortality indicator.
-- Optional PostgreSQL/PostGIS service and starter schemas; indicator CSVs are not yet loaded into PostgreSQL.
+- A retrying World Bank API adapter with complete-page validation, response provenance, and a transactional PostgreSQL loader.
+- A privacy-minimized HDX workbook adapter that reports source-row coverage by year without retaining direct identifiers or raw incident details.
+- A separate, bounded OpenStreetMap road-way adapter with ODbL attribution and a PostGIS staging schema.
+- No event-level crash source is integrated. The archived HDX workbook lacks coordinates and a verified stable source ID, and its workbook dates conflict with catalog coverage metadata; the World Bank microdata request remains pending.
 
 The crash CSV flow processes reported records only. It does not estimate actual crash incidence, exposure-adjusted risk, causation, or future accident probability.
 
@@ -19,11 +21,42 @@ The crash CSV flow processes reported records only. It does not estimate actual 
 
 | Domain | Record level | Status |
 |---|---|---|
-| Crash events | Individual reported crash records with event dates and locations | Dataset access and source schema pending; the current CSV flow uses only clearly synthetic fixtures |
-| National indicators | Annual country-level road mortality observations | World Bank indicator adapter implemented; these are not individual crashes |
-| Geospatial/environmental context | Road geometry and weather/context observations | Future OpenStreetMap and NASA POWER adapters; not implemented |
+| Crash events | Individual reported crash records with event dates and locations | No event-level source integrated; HDX is limited to annual row-coverage summaries, while World Bank access is pending |
+| National indicators | Annual country-level road mortality observations | World Bank adapter and PostgreSQL loader implemented; these are not individual crashes |
+| Geospatial/environmental context | Road geometry and weather/context observations | Bounded OSM adapter implemented; NASA POWER remains future work |
 
 These domains must not be joined by treating a national annual rate as a crash event. Any later analytical integration will need explicit geographic and temporal rules.
+
+```mermaid
+flowchart LR
+  crash["Crash CSV<br/>(synthetic only; licensed source pending)"] --> crashpipe["Existing CSV validation pipeline"]
+  hdx["HDX archived XLSX<br/>(public CC BY metadata)"] --> hdxprofile["Validate COUNTY and date only<br/>exclude names and narratives"]
+  hdxprofile --> hdxstage["Annual source-row counts<br/>not crash counts"]
+  wb["World Bank Indicators API<br/>SH.STA.TRAF.P5"] --> wbraw["Raw response bundle"]
+  wbraw --> wbvalidate["Validate pages, schema, values and provenance"]
+  wbvalidate --> wbstage["National-indicator staging CSV"]
+  wbstage --> wbdb["PostgreSQL<br/>stg_world_bank_national_indicator"]
+  osm["Overpass API<br/>explicit Kenya bbox"] --> osmraw["Raw query and response"]
+  osmraw --> osmvalidate["Validate ways, tags, geometry and provenance"]
+  osmvalidate --> osmstage["OSM road staging CSV"]
+  osmstage --> osmdb["PostGIS<br/>stg_osm_road_segment"]
+  hdxstage -. "coverage profile only" .-> future
+  wbdb -. "no crash-event join" .-> future["Analytics blocked until authorized crash data and valid study design"]
+  osmdb -. "no crash-event join" .-> future
+  crashpipe -. "synthetic fixtures only" .-> future
+```
+
+## Public HDX workbook: coverage profile only
+
+The [HDX Kenya Road Accidents database](https://data.humdata.org/dataset/kenya-road-accidents-database) is marked archived and CC BY in HDX metadata. Its downloadable XLSX was inspected: it has 2016 and 2017 sheets, but the workbook's 2017 dates conflict with the catalog period ending in June 2016. It includes a victim-name field and free-text incident details, has no coordinates or verified stable source identifier, and provides no verified codebook for several coded columns.
+
+ROADINTEL therefore does not load it as crash-event data. The adapter validates only the `COUNTY` and `Date DD/MM/YYYY` columns, emits annual counts of accepted workbook rows, records the source-file hash, and does not retain the workbook or any row-level values:
+
+```powershell
+.\.venv\Scripts\python.exe -m roadintel.cli hdx-kenya-accidents path\to\kenya-accidents-database.xlsx
+```
+
+The counts are dataset-row coverage statistics—not crash, victim, or fatality totals. See the [HDX investigation report](docs/hdx_dataset_investigation.md) for workbook headers, date coverage, attribution, privacy handling, and unresolved limitations.
 
 ## Crash microdata access
 
@@ -61,13 +94,44 @@ data\
     manifest.json
 ```
 
-The manifest records the indicator and domain, API source metadata, response-bundle SHA-256, acquisition time, schema and pipeline versions, and input/accepted/rejected counts. Malformed rows are written to `rejected.csv`; duplicate indicator-country-year observations are not silently dropped. The separate `stg_world_bank_national_indicator` table in `sql/init.sql` is a schema only; no database loader is implemented. Generated `data\raw` and `data\staging` outputs are Git-ignored.
+The adapter retries transient HTTP failures with bounded backoff and timeout, records HTTP status, selected response headers, attempts, and retrieval time, and verifies stable pagination plus the API-declared record count. It writes staging output only after a complete retrieval; failed or incomplete retrievals raise an error and do not produce a success manifest. Malformed rows are written to `rejected.csv`; duplicate indicator-country-year observations are not silently dropped.
+
+Each raw artifact is preserved byte-for-byte, with a per-file SHA-256. The deterministic bundle hash is SHA-256 over canonical JSON descriptors (ordered filenames, byte counts, and per-file hashes); response headers and retrieval times are recorded separately and excluded from the payload hash. The [data dictionary](docs/data_dictionary.md) documents this algorithm and the schemas.
 
 Attribute the series to the World Bank's World Development Indicators and its stated source organization, WHO Global Health Observatory. The adapter retains the API's source note and organization in each staged row. This project does not assert a particular redistribution license for the third-party source data; check the applicable World Bank and WHO terms before publishing or redistributing observations.
 
+### Load a complete indicator run into PostgreSQL
+
+The loader verifies the complete-run marker, manifest counts, raw artifact hashes, bundle hash, and row/domain consistency before opening a database transaction. It uses a parameterized `INSERT ... ON CONFLICT` upsert keyed by run, indicator, country, and year. Re-loading the same manifest is idempotent; a new acquisition retains a separate run snapshot.
+
+Install the project dependencies, start the optional PostGIS service described below, and set a local connection string without committing it:
+
+```powershell
+$env:ROADINTEL_DATABASE_URL = "postgresql://roadintel:<URL-encoded-password>@localhost:5432/roadintel"
+.\.venv\Scripts\python.exe -m roadintel.cli load-worldbank-indicator data\staging\worldbank_indicators\YOUR_RUN_ID\manifest.json
+```
+
+Apply `sql\init.sql` to an existing database if its volume was initialized before the indicator table was added. The database loader has mocked transaction/upsert tests; a live PostgreSQL integration test requires a running PostgreSQL/PostGIS service.
+
+## OpenStreetMap road-network staging
+
+The `openstreetmap-roads` adapter queries OpenStreetMap highway ways through Overpass for one explicit bounding box. It refuses coordinates outside the configured broad Kenya bounds and does not default to a nationwide download. Use a small study area and respect the shared Overpass service's capacity:
+
+```powershell
+.\.venv\Scripts\python.exe -m roadintel.cli openstreetmap-roads --bbox "SOUTH,WEST,NORTH,EAST"
+```
+
+The adapter preserves the raw Overpass response and exact query, stores OSM tags and WGS84 LineString geometry, validates way IDs and coordinates, and writes invalid ways to a rejection file. Transient endpoint failures are retried with bounded backoff; timeouts, response-size limits, or Overpass query remarks fail explicitly without creating a success manifest. The PostGIS staging schema is `stg_osm_road_segment`; a database loader for OSM is not yet implemented. No OSM data snapshot is included in the repository.
+
+OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike requirements before redistributing a derived database. See the [official copyright and license notice](https://www.openstreetmap.org/copyright) and [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API).
+
+## Analytics readiness
+
+Integrated hotspot or segment-risk analytics remain blocked. The national mortality series has no event locations, OSM is a road snapshot rather than crash/exposure history, and the HDX workbook has neither coordinates nor a verified stable record identifier and is inconsistent with its catalog coverage dates. The authorized World Bank crash microdata, its actual schema, and its redistribution terms are still unavailable. See [analytics readiness](docs/analytics_readiness.md) for appropriate next gates and analyses that can be supported now.
+
 ## Run locally
 
-Requires Python 3.10 or later. No third-party Python packages are needed for the pipeline or its tests.
+Requires Python 3.10 or later. The CSV and HTTP API adapters use the Python standard library; the HDX workbook adapter uses openpyxl, and PostgreSQL loading uses psycopg 3. Both are installed with the project.
 
 From the project root in PowerShell, create a virtual environment and install the project:
 
@@ -125,16 +189,16 @@ Docker and Docker Compose are required only for this optional service. Before st
 docker compose up -d
 ```
 
-The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; the pipelines write portable CSV outputs and do not yet load either domain into PostgreSQL. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
+The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; the World Bank indicator loader uses the `ROADINTEL_DATABASE_URL` environment variable. The OSM loader is not implemented. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
 
 Stop the service with `docker compose down`. To preserve its local database volume, do not add `-v`.
 
 ## Next milestones
 
-1. Resolve licensed access, exact schema, and redistribution terms for authorized crash-event data.
-2. Add separate adapters for geospatial/environmental context and document their provenance.
-3. Add database loaders for each domain without conflating indicator rows and crash events.
-4. Add spatial/temporal analysis with documented limits and evaluation.
+1. Obtain authorized crash-event data and its actual schema/terms; the public catalog metadata alone is insufficient.
+2. Add an OSM database loader and, if justified, a separate NASA POWER weather adapter.
+3. Validate end-to-end loads against a local PostgreSQL/PostGIS service.
+4. Define integrated analytics only after suitable event data, coverage, exposure, and evaluation criteria are established.
 5. Add a focused dashboard only after the pipelines and analytical limits are clear.
 
 Do not commit restricted source data or present synthetic fixtures as observations.

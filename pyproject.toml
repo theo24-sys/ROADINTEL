@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Reproducible batch data pipeline for Kenyan road-safety analysis"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["psycopg[binary]>=3.2,<4", "openpyxl>=3.1,<4"]
 
 [project.scripts]
 roadintel = "roadintel.cli:main"

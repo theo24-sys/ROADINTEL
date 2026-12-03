@@ -29,11 +29,44 @@ CREATE TABLE IF NOT EXISTS stg_world_bank_national_indicator (
     acquired_at TIMESTAMPTZ NOT NULL,
     source_response_sha256 CHAR(64) NOT NULL,
     raw_observation JSONB NOT NULL,
-    PRIMARY KEY (run_id, indicator_code, country_iso3, observation_year)
+    PRIMARY KEY (run_id, indicator_code, country_iso3, observation_year),
+    CHECK (value_is_missing = (indicator_value IS NULL)),
+    CHECK (jsonb_typeof(raw_observation) = 'object'),
+    CHECK (source_response_sha256 ~ '^[0-9a-f]{64}$')
 );
 
 CREATE INDEX IF NOT EXISTS stg_world_bank_indicator_year_idx
     ON stg_world_bank_national_indicator (indicator_code, country_iso3, observation_year);
+
+CREATE TABLE IF NOT EXISTS stg_osm_road_segment (
+    run_id TEXT NOT NULL,
+    osm_way_id BIGINT NOT NULL,
+    highway TEXT NOT NULL,
+    geometry GEOMETRY(LineString, 4326) NOT NULL,
+    tags JSONB NOT NULL,
+    osm_data_timestamp TIMESTAMPTZ,
+    bbox_south DOUBLE PRECISION NOT NULL,
+    bbox_west DOUBLE PRECISION NOT NULL,
+    bbox_north DOUBLE PRECISION NOT NULL,
+    bbox_east DOUBLE PRECISION NOT NULL,
+    retrieved_at TIMESTAMPTZ NOT NULL,
+    source_response_sha256 CHAR(64) NOT NULL,
+    license TEXT NOT NULL,
+    attribution TEXT NOT NULL,
+    raw_element JSONB NOT NULL,
+    PRIMARY KEY (run_id, osm_way_id),
+    CHECK (osm_way_id > 0),
+    CHECK (jsonb_typeof(tags) = 'object'),
+    CHECK (jsonb_typeof(raw_element) = 'object'),
+    CHECK (source_response_sha256 ~ '^[0-9a-f]{64}$'),
+    CHECK (bbox_south < bbox_north),
+    CHECK (bbox_west < bbox_east),
+    CHECK (bbox_south >= -5.0 AND bbox_north <= 5.5),
+    CHECK (bbox_west >= 33.5 AND bbox_east <= 42.5)
+);
+
+CREATE INDEX IF NOT EXISTS stg_osm_road_segment_geom_gix
+    ON stg_osm_road_segment USING GIST (geometry);
 
 CREATE TABLE IF NOT EXISTS fact_crash (
     crash_key BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
