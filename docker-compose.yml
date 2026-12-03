@@ -1,0 +1,20 @@
+services:
+  postgis:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: roadintel
+      POSTGRES_USER: roadintel
+      POSTGRES_PASSWORD: roadintel_local_only
+    ports:
+      - "5432:5432"
+    volumes:
+      - roadintel_postgis:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U roadintel -d roadintel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  roadintel_postgis:

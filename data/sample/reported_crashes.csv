@@ -1,0 +1,4 @@
+source_id,crash_datetime,latitude,longitude,severity,county,road_name,source
+DEMO-001,2024-06-12T08:30:00+03:00,-1.286389,36.817223,serious,Nairobi,Demo Road A,synthetic_demo
+DEMO-002,2024-06-12T18:45:00+03:00,-1.292066,36.821946,fatal,Nairobi,Demo Road B,synthetic_demo
+DEMO-003,2024-06-13T11:10:00+03:00,-1.180000,36.830000,slight,Kiambu,Demo Road C,synthetic_demo
