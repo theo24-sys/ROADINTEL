@@ -12,7 +12,8 @@ ROADINTEL is a portfolio project for reproducible road-safety data engineering i
 - Curated CSV, quarantined CSV, and JSON run manifest.
 - A retrying World Bank API adapter with complete-page validation, response provenance, and a transactional PostgreSQL loader.
 - A privacy-minimized HDX workbook adapter that reports source-row coverage by year without retaining direct identifiers or raw incident details.
-- A separate, bounded OpenStreetMap road-way adapter with ODbL attribution and a PostGIS staging schema.
+- A bounded OpenStreetMap road-way adapter and verified, transactional PostGIS loader with ODbL attribution.
+- A separate NASA POWER daily weather adapter for explicit points and date ranges; weather remains environmental context, not crash-risk evidence.
 - No event-level crash source is integrated. The archived HDX workbook lacks coordinates and a verified stable source ID, and its workbook dates conflict with catalog coverage metadata; the World Bank microdata request remains pending.
 
 The crash CSV flow processes reported records only. It does not estimate actual crash incidence, exposure-adjusted risk, causation, or future accident probability.
@@ -23,7 +24,7 @@ The crash CSV flow processes reported records only. It does not estimate actual 
 |---|---|---|
 | Crash events | Individual reported crash records with event dates and locations | No event-level source integrated; HDX is limited to annual row-coverage summaries, while World Bank access is pending |
 | National indicators | Annual country-level road mortality observations | World Bank adapter and PostgreSQL loader implemented; these are not individual crashes |
-| Geospatial/environmental context | Road geometry and weather/context observations | Bounded OSM adapter implemented; NASA POWER remains future work |
+| Geospatial/environmental context | Road geometry and daily gridded-weather observations | Bounded OSM adapter/loader and separate NASA POWER adapter; neither is joined to crash events |
 
 These domains must not be joined by treating a national annual rate as a crash event. Any later analytical integration will need explicit geographic and temporal rules.
 
@@ -40,6 +41,10 @@ flowchart LR
   osmraw --> osmvalidate["Validate ways, tags, geometry and provenance"]
   osmvalidate --> osmstage["OSM road staging CSV"]
   osmstage --> osmdb["PostGIS<br/>stg_osm_road_segment"]
+  nasa["NASA POWER Daily API<br/>explicit point and dates"] --> nasaraw["Exact request and response bundle"]
+  nasaraw --> nasavalidate["Validate complete daily coverage,<br/>parameters and provenance"]
+  nasavalidate --> nasastage["Weather-context staging CSV"]
+  nasastage -. "context only; no crash join" .-> future
   hdxstage -. "coverage profile only" .-> future
   wbdb -. "no crash-event join" .-> future["Analytics blocked until authorized crash data and valid study design"]
   osmdb -. "no crash-event join" .-> future
@@ -121,7 +126,27 @@ The `openstreetmap-roads` adapter queries OpenStreetMap highway ways through Ove
 .\.venv\Scripts\python.exe -m roadintel.cli openstreetmap-roads --bbox "SOUTH,WEST,NORTH,EAST"
 ```
 
-The adapter preserves the raw Overpass response and exact query, stores OSM tags and WGS84 LineString geometry, validates way IDs and coordinates, and writes invalid ways to a rejection file. Transient endpoint failures are retried with bounded backoff; timeouts, response-size limits, or Overpass query remarks fail explicitly without creating a success manifest. The PostGIS staging schema is `stg_osm_road_segment`; a database loader for OSM is not yet implemented. No OSM data snapshot is included in the repository.
+The adapter preserves the raw Overpass response and exact query, stores OSM tags and WGS84 LineString geometry, validates way IDs and coordinates, and writes invalid ways to a rejection file. Transient endpoint failures are retried with bounded backoff; timeouts, response-size limits, or Overpass query remarks fail explicitly without creating a success manifest. No OSM data snapshot is included in the repository.
+
+Load a completed run into `stg_osm_road_segment` after initializing the PostGIS schema and setting `ROADINTEL_DATABASE_URL` as described below:
+
+```powershell
+.\.venv\Scripts\python.exe -m roadintel.cli load-osm-roads data\staging\openstreetmap_roads\YOUR_RUN_ID\manifest.json
+```
+
+Before opening a database transaction, the loader verifies raw query/response hashes, bundle provenance, accepted/rejected counts, and that staged geometry/tags reconcile to the preserved Overpass response. It performs an idempotent upsert keyed by `(run_id, osm_way_id)`. OSM is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/); retain attribution and review share-alike requirements before redistributing derived databases.
+
+## NASA POWER daily weather context
+
+The `nasa-power-weather` adapter uses NASA POWER's [Daily API](https://power.larc.nasa.gov/docs/services/api/temporal/daily/) for an explicitly supplied point and date range within ROADINTEL's broad Kenya bounding box (not a precise national boundary check). It retrieves precipitation (`PRECTOTCORR`), 2 m temperature (`T2M`), 2 m relative humidity (`RH2M`), and 2 m wind speed (`WS2M`). The adapter requests UTC dates, retains exact request/response artifacts and provenance, and converts the documented fill value (`-999`) to missing values rather than zero. It records both the requested point and the returned grid point; POWER data are at native grid resolution, so a coordinate request must not be interpreted as a street-level weather measurement.
+
+Example request (choose an appropriate location and period):
+
+```powershell
+.\.venv\Scripts\python.exe -m roadintel.cli nasa-power-weather --latitude -1.2864 --longitude 36.8172 --start-date 2023-01-01 --end-date 2023-01-31
+```
+
+The results are a separate environmental-context series, not crash records or evidence of causation or segment risk. Do not join the daily series to crashes until event data, spatial/temporal coverage, and a defensible evaluation design are available. See the [NASA POWER API documentation](https://power.larc.nasa.gov/docs/services/api/) and [parameter dictionary](https://power.larc.nasa.gov/parameters/) for source details and units. Follow NASA POWER attribution and data-use guidance; ROADINTEL does not grant rights to the external data.
 
 OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike requirements before redistributing a derived database. See the [official copyright and license notice](https://www.openstreetmap.org/copyright) and [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API).
 
@@ -131,7 +156,7 @@ Integrated hotspot or segment-risk analytics remain blocked. The national mortal
 
 ## Run locally
 
-Requires Python 3.10 or later. The CSV and HTTP API adapters use the Python standard library; the HDX workbook adapter uses openpyxl, and PostgreSQL loading uses psycopg 3. Both are installed with the project.
+Requires Python 3.10 or later. The CSV and HTTP API adapters use the Python standard library; the HDX workbook adapter uses openpyxl, and PostgreSQL/PostGIS loading uses psycopg 3. These dependencies are installed with the project.
 
 From the project root in PowerShell, create a virtual environment and install the project:
 
@@ -189,17 +214,18 @@ Docker and Docker Compose are required only for this optional service. Before st
 docker compose up -d
 ```
 
-The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; the World Bank indicator loader uses the `ROADINTEL_DATABASE_URL` environment variable. The OSM loader is not implemented. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
+The database listens on `localhost:5432`. The Compose service requires the password from your local `.env` file and will not start without it. The schemas are in `sql\init.sql`; both database loaders use the `ROADINTEL_DATABASE_URL` environment variable. Set it in PowerShell and load completed manifests with `load-worldbank-indicator` or `load-osm-roads`. The crash schema keeps a timestamp text value and a separate nullable UTC timestamp so timezone-naive source values are not silently assigned a timezone.
+
+To confirm the PostGIS service is ready, run `docker compose ps` and wait for `healthy`. Then validate one real staged OSM run using the loader command above. This environment has no Docker, PostgreSQL service, `psql`, or `pg_isready`; therefore a live database load has not been run here. The loader's transaction and integrity behavior is covered by unit tests, but a real service check remains outstanding.
 
 Stop the service with `docker compose down`. To preserve its local database volume, do not add `-v`.
 
-## Next milestones
+## Remaining gates
 
-1. Obtain authorized crash-event data and its actual schema/terms; the public catalog metadata alone is insufficient.
-2. Add an OSM database loader and, if justified, a separate NASA POWER weather adapter.
-3. Validate end-to-end loads against a local PostgreSQL/PostGIS service.
-4. Define integrated analytics only after suitable event data, coverage, exposure, and evaluation criteria are established.
-5. Add a focused dashboard only after the pipelines and analytical limits are clear.
+1. Validate OSM and World Bank loads against a running local PostgreSQL/PostGIS service.
+2. Obtain authorized event-level crash data with its actual schema, data dictionary, and use/dissemination terms.
+3. Define integrated analytics only after suitable event data, coverage, exposure, and evaluation criteria are established.
+4. Add a focused dashboard only after the pipelines and analytical limits are clear. A dashboard and integrated crash-risk analysis are intentionally not implemented yet.
 
 Do not commit restricted source data or present synthetic fixtures as observations.
 

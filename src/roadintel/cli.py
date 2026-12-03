@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 from roadintel.adapters.hdx_kenya_accidents import stage_hdx_kenya_accidents
+from roadintel.adapters.nasa_power_weather import fetch_nasa_power_daily_weather
 from roadintel.adapters.openstreetmap_roads import (
     BoundingBox,
     fetch_osm_roads,
@@ -19,7 +21,15 @@ from roadintel.loaders.world_bank_indicator import (
     PostgresLoadError,
     load_indicator_manifest,
 )
+from roadintel.loaders.openstreetmap_roads import load_osm_manifest
 from roadintel.pipeline import run_pipeline
+
+
+def _parse_iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("date must use YYYY-MM-DD format") from error
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -113,6 +123,53 @@ def build_parser() -> argparse.ArgumentParser:
         default=2,
         help="maximum retries for transient HTTP failures (default: 2)",
     )
+
+    load_osm_parser = subparsers.add_parser(
+        "load-osm-roads",
+        help="transactionally load a verified OSM road run into PostGIS",
+    )
+    load_osm_parser.add_argument(
+        "manifest",
+        type=Path,
+        help="path to the OSM road run manifest",
+    )
+
+    weather_parser = subparsers.add_parser(
+        "nasa-power-weather",
+        help="fetch NASA POWER weather for an explicit point in the broad Kenya bounds",
+    )
+    weather_parser.add_argument("--latitude", type=float, required=True)
+    weather_parser.add_argument("--longitude", type=float, required=True)
+    weather_parser.add_argument(
+        "--start-date",
+        type=_parse_iso_date,
+        required=True,
+        help="first daily observation date (YYYY-MM-DD)",
+    )
+    weather_parser.add_argument(
+        "--end-date",
+        type=_parse_iso_date,
+        required=True,
+        help="last daily observation date (YYYY-MM-DD)",
+    )
+    weather_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("data"),
+        help="root directory for raw and staging outputs (default: data)",
+    )
+    weather_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="HTTP timeout in seconds (default: 30)",
+    )
+    weather_parser.add_argument(
+        "--retries",
+        type=int,
+        default=3,
+        help="maximum retries for transient HTTP failures (default: 3)",
+    )
     return parser
 
 
@@ -137,6 +194,23 @@ def main() -> int:
         elif args.command == "openstreetmap-roads":
             result = fetch_osm_roads(
                 args.bbox,
+                args.output_dir,
+                timeout=args.timeout,
+                max_retries=args.retries,
+            )
+        elif args.command == "load-osm-roads":
+            connection_string = os.environ.get("ROADINTEL_DATABASE_URL")
+            if not connection_string:
+                raise ValueError(
+                    "Set ROADINTEL_DATABASE_URL to your PostgreSQL connection string"
+                )
+            result = load_osm_manifest(args.manifest, connection_string)
+        elif args.command == "nasa-power-weather":
+            result = fetch_nasa_power_daily_weather(
+                args.latitude,
+                args.longitude,
+                args.start_date,
+                args.end_date,
                 args.output_dir,
                 timeout=args.timeout,
                 max_retries=args.retries,
@@ -167,9 +241,18 @@ def main() -> int:
         print(f"Staging outputs: {result.staging_directory}")
     elif args.command == "load-worldbank-indicator":
         print(f"Rows upserted: {result.rows_upserted}")
+    elif args.command == "load-osm-roads":
+        print(f"Rows upserted: {result.rows_upserted}")
     elif args.command == "openstreetmap-roads":
         print(
             f"Records: {result.input_record_count} input, "
+            f"{result.accepted_record_count} accepted, "
+            f"{result.rejected_record_count} rejected"
+        )
+        print(f"Staging outputs: {result.staging_directory}")
+    elif args.command == "nasa-power-weather":
+        print(
+            f"Daily observations: {result.expected_record_count} expected, "
             f"{result.accepted_record_count} accepted, "
             f"{result.rejected_record_count} rejected"
         )

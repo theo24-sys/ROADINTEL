@@ -1,6 +1,6 @@
 # ROADINTEL data dictionary
 
-ROADINTEL keeps event-level crashes, country-level indicators, and road-network context in separate adapters and outputs; where implemented, database staging tables remain domain-specific.
+ROADINTEL keeps event-level crashes, country-level indicators, and geospatial/environmental context in separate adapters and outputs; where implemented, database staging tables remain domain-specific.
 
 ## HDX source-row coverage profile
 
@@ -48,7 +48,7 @@ This is a national annual mortality rate, not an individual crash count. The API
 
 ## OpenStreetMap road ways
 
-Source: OpenStreetMap highway ways retrieved from the Overpass API for one explicitly supplied bounding box contained within the configured broad Kenya bounds. There is no implicit country-wide request. Output is written to `roads.csv`; the PostGIS staging table is `stg_osm_road_segment` (an OSM database loader is not yet implemented).
+Source: OpenStreetMap highway ways retrieved from the Overpass API for one explicitly supplied bounding box contained within the configured broad Kenya bounds. There is no implicit country-wide request. Output is written to `roads.csv`; the verified transactional PostGIS loader targets `stg_osm_road_segment`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -68,9 +68,30 @@ Ways are not clipped to the bounding box: a selected way can include coordinates
 
 OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike obligations before redistributing a derived database.
 
+## NASA POWER daily weather context
+
+Source: NASA POWER [Daily Point API](https://power.larc.nasa.gov/docs/services/api/temporal/daily/) for an explicit WGS84 coordinate and UTC date range. Input coordinates are checked against ROADINTEL's broad Kenya bounding box, not a country polygon. The requested coordinates and returned native-grid coordinates are stored separately. POWER daily meteorological data are gridded; the point response is not a street-level sensor reading. NASA documentation notes native source resolution, so repeated requests to the same grid cell should be avoided.
+
+`records.csv` contains one row per requested day:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `requested_latitude`, `requested_longitude` | numeric | Explicit input coordinate in WGS84 |
+| `grid_latitude`, `grid_longitude` | numeric | Point coordinate returned by NASA POWER |
+| `grid_elevation_m` | numeric, nullable | Elevation returned with point geometry, if present |
+| `observation_date` | date | Daily date in UTC |
+| `precipitation_mm_day` | numeric, nullable | `PRECTOTCORR`, unit reported by API (expected `mm/day`) |
+| `temperature_2m_c` | numeric, nullable | `T2M`, unit reported by API (expected `C`) |
+| `relative_humidity_2m_percent` | numeric, nullable | `RH2M`, unit reported by API (expected `%`) |
+| `wind_speed_2m_m_s` | numeric, nullable | `WS2M`, unit reported by API (expected `m/s`) |
+| `run_id` | text | Unique acquisition identifier |
+| `source_response_sha256` | 64-character hash | Deterministic bundle hash of request and response |
+
+NASA POWER's response metadata defines the fill value; ROADINTEL writes it as a null. Missing days or incomplete parameter date maps fail acquisition rather than producing a success manifest. Invalid individual daily values are written to `rejected.csv`. The manifest preserves parameter units/long names, source metadata, HTTP provenance, returned grid location, and the complete date range. This adapter does not create crash events or infer road-segment risk.
+
 ## Response-bundle integrity
 
-The World Bank bundle is the ordered list of exact metadata/observation response files. The OSM bundle is the exact Overpass query followed by its response. The manifest stores each artifact's byte count and individual SHA-256. `source_response_sha256` is computed by:
+The World Bank bundle is the ordered list of exact metadata/observation response files. The OSM bundle is the exact Overpass query followed by its response; the NASA POWER bundle is its exact request URL followed by the response body. The manifest stores each artifact's byte count and individual SHA-256. `source_response_sha256` is computed by:
 
 1. Building ordered descriptors with `filename`, `size_bytes`, and the file's SHA-256.
 2. Serializing the descriptor list as UTF-8 JSON with sorted object keys, no optional whitespace, and ASCII escaping.
@@ -84,6 +105,7 @@ HTTP status, an allowlist of non-sensitive response headers, attempt history, at
 |---|---|---|
 | Crash events | Existing crash/fact schema; no real source loaded | Blocked pending usable event-level records with verified schema and terms; HDX output is only source-row coverage |
 | National indicators | `stg_world_bank_national_indicator` | Loader implemented; annual aggregates remain separate from events |
-| Geospatial context | `stg_osm_road_segment` | Bounded API adapter and schema implemented; loader not implemented |
+| Geospatial context | `stg_osm_road_segment` | Bounded OSM adapter and transactional loader implemented |
+| Environmental context | CSV staging only | NASA POWER daily adapter implemented; no database loader; separate from crash events |
 
 Do not treat annual mortality values as crash events or join them to OSM ways as if they were route-specific risk measures.
