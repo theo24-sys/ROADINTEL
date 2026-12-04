@@ -15,6 +15,8 @@ ROADINTEL is a portfolio project for reproducible road-safety data engineering i
 - An aggregate-only adapter and PostgreSQL loader for the approved World Bank Kenya crash microdata CSVs; it writes annual source-row counts to a separate table, never event rows.
 - A bounded OpenStreetMap road-way adapter and verified, transactional PostGIS loader with ODbL attribution.
 - A separate NASA POWER daily weather adapter for explicit points and date ranges; weather remains environmental context, not crash-risk evidence.
+- Separate dbt marts and read-only profiles for national mortality, annual source-row coverage, and bounded OSM inventory.
+- A local portfolio dashboard for source-specific data quality and coverage; it does not join sources or estimate road risk.
 - No event-level crash source is loaded into ROADINTEL. The archived HDX workbook lacks a verified stable source ID and has dates that conflict with catalog coverage metadata. The World Bank microdata access request is approved, but its licensed terms restrict use to the approved scope and aggregated outputs.
 
 The crash CSV flow processes reported records only. It does not estimate actual crash incidence, exposure-adjusted risk, causation, or future accident probability.
@@ -219,6 +221,33 @@ In another PowerShell session, set `PREFECT_API_URL` and `ROADINTEL_DATABASE_URL
 
 Only the public World Bank indicator flow has an optional monthly schedule. Register and serve it with `roadintel-flow serve-worldbank-indicator`; keep that command running for the schedule to execute (Prefect pauses the schedule when the serving process shuts down). OSM remains explicitly bounded and manual, while the licensed coverage flow remains a manual local-file operation. Do not schedule or join licensed data contrary to its approved terms.
 
+## M7 source profiles and M8 portfolio dashboard
+
+M7 provides independent summaries of the latest loaded mart run for each source:
+
+- The national indicator profile shows observed values and missing-observation counts. It does not fill or interpolate missing years.
+- Licensed crash-source coverage is selected and displayed one variant at a time. Values are accepted source-row counts, not crash, casualty, or fatality counts.
+- The OSM profile describes the selected extract's way count, bounding box, and highway-tag distribution. It is not a safety measure.
+
+M8 presents these profiles in a local, read-only Streamlit dashboard. Each panel queries only its own mart; there are no cross-domain joins. NASA POWER remains separate because it has no database loader. The dashboard does not display source CSVs, event-level licensed records, or crash-risk rankings.
+
+Install the presentation extra alongside the warehouse and orchestration tools:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[warehouse,orchestration,presentation]"
+```
+
+Build the dbt views first, set the local database connection, then launch the dashboard:
+
+```powershell
+$env:ROADINTEL_DATABASE_URL = "postgresql://roadintel:<URL-encoded-password>@localhost:5432/roadintel"
+.\.venv\Scripts\streamlit.exe run src\roadintel\dashboard\app.py
+```
+
+The default marts schema is `public_roadintel_marts`. If you configured another schema, set `ROADINTEL_MARTS_SCHEMA` to that PostgreSQL identifier. Dashboard database transactions are read-only.
+
+See the [portfolio case study](docs/portfolio_report.md) for the project narrative, architecture, demo steps, and interpretation limits.
+
 OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike requirements before redistributing a derived database. See the [official copyright and license notice](https://www.openstreetmap.org/copyright), [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API), and [OSM API v0.6 map endpoint documentation](https://wiki.openstreetmap.org/wiki/API_v0.6#Map_Data).
 
 ## Analytics readiness
@@ -293,9 +322,8 @@ Stop the service with `docker compose down`. To preserve its local database volu
 
 ## Remaining gates
 
-1. Obtain or confirm authorization for event-level crash data, with its actual schema, data dictionary, and use/dissemination terms.
-2. Define integrated analytics only after suitable event data, coverage, exposure, and evaluation criteria are established.
-3. Add a focused dashboard only after the pipelines and analytical limits are clear. A dashboard and integrated crash-risk analysis are intentionally not implemented yet.
+1. Any future event-level analysis requires suitable source data, verified definitions, documented permission for the intended use and linkage, an exposure denominator, and an evaluation design.
+2. The current dashboard reports ingestion quality and source coverage; it does not claim crash risk, causal effects, or hotspot locations.
 
 Do not commit restricted source data or present synthetic fixtures as observations.
 

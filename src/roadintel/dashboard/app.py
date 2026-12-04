@@ -1,0 +1,290 @@
+"""Streamlit presentation for separate-domain ROADINTEL profiles."""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Callable
+
+import pandas as pd
+import psycopg
+import streamlit as st
+from psycopg.rows import dict_row
+
+from roadintel.analytics.profiles import (
+    available_crash_coverage_variants,
+    latest_crash_coverage,
+    latest_indicator_observations,
+    marts_schema,
+    osm_highway_distribution,
+    osm_inventory_runs,
+)
+
+
+def _load_profile(reader: Callable[[Any], Any]) -> Any | None:
+    database_url = os.environ.get("ROADINTEL_DATABASE_URL")
+    if not database_url:
+        st.error("Set ROADINTEL_DATABASE_URL to your local PostGIS connection.")
+        return None
+
+    try:
+        with psycopg.connect(
+            database_url,
+            connect_timeout=5,
+            row_factory=dict_row,
+        ) as connection:
+            connection.execute("SET TRANSACTION READ ONLY")
+            return reader(connection)
+    except (psycopg.Error, ValueError) as error:
+        st.error(
+            f"Could not load this source profile ({type(error).__name__}). "
+            "Check the database connection, marts schema, and dbt build."
+        )
+        return None
+
+
+def _render_indicator_profile() -> None:
+    st.header("National road-mortality indicator")
+    st.caption(
+        "World Bank/WHO annual country-level mortality rate. "
+        "This is not a crash count or a location-level measure."
+    )
+    rows = _load_profile(latest_indicator_observations)
+    if rows is None:
+        return
+    if not rows:
+        st.info("No national-indicator mart rows are available yet.")
+        return
+
+    observed = [
+        row
+        for row in rows
+        if not row["value_is_missing"] and row["indicator_value"] is not None
+    ]
+    missing_count = sum(
+        row["value_is_missing"] or row["indicator_value"] is None for row in rows
+    )
+    latest = observed[-1] if observed else None
+    first_column, second_column, third_column = st.columns(3)
+    first_column.metric(
+        "Latest observed year",
+        str(latest["observation_year"]) if latest else "Unavailable",
+    )
+    second_column.metric(
+        "Latest source value",
+        f"{float(latest['indicator_value']):.2f}" if latest else "Unavailable",
+        help="The indicator is defined per 100,000 population; the source unit field is preserved as returned.",
+    )
+    third_column.metric("Missing annual observations", f"{missing_count} / {len(rows)}")
+
+    if observed:
+        chart = pd.DataFrame(
+            [
+                {
+                    "observation_year": str(row["observation_year"]),
+                    "indicator_value": float(row["indicator_value"]),
+                }
+                for row in observed
+            ]
+        )
+        st.scatter_chart(
+            chart,
+            x="observation_year",
+            y="indicator_value",
+            height=320,
+        )
+        st.caption(
+            "Points show observed values only. Missing years are not filled, "
+            "interpolated, or changed to zero."
+        )
+    else:
+        st.info("The selected run contains no non-missing observations to plot.")
+
+    table = pd.DataFrame(
+        [
+            {
+                "Year": row["observation_year"],
+                "Value": row["indicator_value"],
+                "Value missing": row["value_is_missing"],
+                "Source unit": row["unit"] or "(blank in source)",
+                "API last updated": row["api_last_updated"],
+            }
+            for row in rows
+        ]
+    )
+    st.dataframe(table, hide_index=True, width="stretch")
+    st.caption(
+        "Source: World Bank World Development Indicators, series "
+        "`SH.STA.TRAF.P5`; stated source organization: WHO Global Health Observatory."
+    )
+
+
+def _render_crash_coverage_profile() -> None:
+    st.header("Licensed-source coverage")
+    st.caption(
+        "This panel reports annual accepted CSV source-row coverage only. "
+        "It does not report verified crashes, casualties, or fatalities."
+    )
+    variants = _load_profile(available_crash_coverage_variants)
+    if variants is None:
+        return
+    if not variants:
+        st.info("No aggregate-only licensed-source coverage is available yet.")
+        return
+
+    source_variant = st.selectbox(
+        "View one source variant",
+        options=variants,
+        help="Variants are displayed separately and are not compared or linked.",
+    )
+    rows = _load_profile(
+        lambda connection: latest_crash_coverage(connection, source_variant)
+    )
+    if rows is None:
+        return
+    if not rows:
+        st.info("No annual source-row coverage is available for this variant.")
+        return
+
+    source_rows = sum(int(row["source_record_count"]) for row in rows)
+    first_column, second_column = st.columns(2)
+    first_column.metric("Accepted source rows in selected run", f"{source_rows:,}")
+    second_column.metric(
+        "Years represented",
+        f"{min(row['observation_year'] for row in rows)} to "
+        f"{max(row['observation_year'] for row in rows)}",
+    )
+    chart = pd.DataFrame(
+        [
+            {
+                "observation_year": row["observation_year"],
+                "source_record_count": int(row["source_record_count"]),
+            }
+            for row in rows
+        ]
+    )
+    st.bar_chart(
+        chart,
+        x="observation_year",
+        y="source_record_count",
+        height=320,
+    )
+    st.caption(
+        f"Selected variant: `{source_variant}`. Counts are accepted source rows, "
+        "not crash incidence or fatality statistics. Source files are not shown."
+    )
+
+
+def _render_osm_profile() -> None:
+    st.header("OpenStreetMap road inventory")
+    st.caption(
+        "A bounded road-network snapshot for one explicit query area. "
+        "It is not crash data, exposure, or a safety measure."
+    )
+    runs = _load_profile(osm_inventory_runs)
+    if runs is None:
+        return
+    if not runs:
+        st.info("No bounded OSM road inventory is available yet.")
+        return
+
+    runs_by_id = {str(run["run_id"]): run for run in runs}
+    selected_run_id = st.selectbox(
+        "Select an OSM extract",
+        options=list(runs_by_id),
+        format_func=lambda run_id: (
+            f"{runs_by_id[run_id]['retrieved_at']} | "
+            f"{runs_by_id[run_id]['way_count']} ways"
+        ),
+    )
+    selected_run = runs_by_id[selected_run_id]
+    first_column, second_column = st.columns(2)
+    first_column.metric("Highway ways in this extract", f"{selected_run['way_count']:,}")
+    second_column.metric(
+        "Query bounding box (S, W, N, E)",
+        ", ".join(
+            f"{float(selected_run[key]):.5f}"
+            for key in ("bbox_south", "bbox_west", "bbox_north", "bbox_east")
+        ),
+    )
+
+    distribution = _load_profile(
+        lambda connection: osm_highway_distribution(
+            connection,
+            str(selected_run["run_id"]),
+        )
+    )
+    if distribution is None:
+        return
+    if distribution:
+        chart = pd.DataFrame(
+            [
+                {"highway": row["highway"], "way_count": int(row["way_count"])}
+                for row in distribution
+            ]
+        )
+        st.bar_chart(chart, x="highway", y="way_count", height=320)
+
+    st.caption(
+        "Data © OpenStreetMap contributors; licensed under ODbL 1.0. "
+        "Ways are summarized only within their selected OSM extract."
+    )
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="ROADINTEL | Kenya Road Data Profiles",
+        layout="wide",
+    )
+    st.title("ROADINTEL")
+    st.subheader("Kenya road-safety data engineering")
+    st.write(
+        "A reproducible, source-separated view of data coverage and quality. "
+        "This dashboard does not estimate crash risk or identify hotspots."
+    )
+    st.warning(
+        "Crash-source coverage, national mortality, and OSM roads are shown "
+        "independently. No cross-source joins or risk rankings are performed."
+    )
+
+    try:
+        marts_schema()
+    except ValueError as error:
+        st.error(str(error))
+        return
+    if not os.environ.get("ROADINTEL_DATABASE_URL"):
+        st.error("Set ROADINTEL_DATABASE_URL to your local PostGIS connection.")
+        return
+
+    indicator_tab, coverage_tab, osm_tab, method_tab = st.tabs(
+        [
+            "National indicator",
+            "Source-row coverage",
+            "OSM road inventory",
+            "Method & limitations",
+        ]
+    )
+    with indicator_tab:
+        _render_indicator_profile()
+    with coverage_tab:
+        _render_crash_coverage_profile()
+    with osm_tab:
+        _render_osm_profile()
+    with method_tab:
+        st.header("Responsible interpretation")
+        st.markdown(
+            """
+            - The national indicator is annual and country-level; it does not identify crash locations.
+            - Licensed-source values are accepted input-row counts only. No event-level records or source files are exposed here.
+            - OSM results describe the selected extract and are not crash exposure or risk.
+            - Null observations remain missing; the dashboard never substitutes zero or interpolates gaps.
+            - NASA POWER weather remains a separate local CSV profile because it has no database loader.
+
+            Hotspot detection and segment-level risk analysis require suitable event-level data,
+            verified definitions, permission for any proposed linkage, a defensible exposure
+            denominator, and an evaluation design. See `docs/analytics_readiness.md`.
+            """
+        )
+
+
+if __name__ == "__main__":
+    main()

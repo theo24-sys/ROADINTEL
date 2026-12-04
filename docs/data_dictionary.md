@@ -144,3 +144,13 @@ The dbt project exposes three independent views in the configured marts schema:
 These are separate-domain views, not integrated analytical outputs. Each reads exactly one staging table and none joins or derives values from another source. dbt schema tests enforce required fields and allowed crash-source variants; singular tests check aggregate grain/counts, indicator null consistency, and OSM geometry/SRID/attribution. NASA POWER remains in separate CSV staging because it has no database loader.
 
 Prefect provides independent acquisition/load flows for the database-backed sources and a fetch-only flow for NASA POWER. Acquisition retries are limited to transient HTTP errors; database retries reuse the same manifest, relying on loader upserts for idempotency. Only the public national-indicator flow has a monthly schedule; OSM queries require an explicit bounding box, and licensed crash-source processing is manual and aggregate-only. A local Prefect server stores run history on the user's machine.
+
+## M7 profiles and M8 dashboard
+
+The analytics profile readers use the latest loaded mart snapshot independently:
+
+- The national indicator profile retains missing years and plots only observed annual values.
+- Licensed coverage is filtered to one approved source variant and reports accepted source rows only.
+- OSM inventory is selected by extract run and reports way counts, bounding box, and highway-tag distribution.
+
+The Streamlit dashboard runs read-only database transactions and does not join source domains. The dashboard is local by design; no licensed source file or event-level record is bundled for public demonstration. NASA POWER remains a separate CSV profile because it has no database loader.

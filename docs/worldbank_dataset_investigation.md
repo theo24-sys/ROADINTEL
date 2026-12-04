@@ -68,7 +68,7 @@ The catalog requests citation of both the dataset and related paper:
 1. Milusheva, S. (2024). *Road Traffic Crashes 2012-2023* [Dataset]. World Bank, Development Data Group. [https://doi.org/10.48529/ZJMW-PJ61](https://doi.org/10.48529/ZJMW-PJ61)
 2. Milusheva, S., Marty, R., Bedoya, G., Williams, S., Resor, E., et al. (2021). “Applying machine learning and geolocation techniques to social media data (Twitter) to develop a resource for urban planning.” *PLOS ONE*, 16(2), e0244317. [https://doi.org/10.1371/journal.pone.0244317](https://doi.org/10.1371/journal.pone.0244317)
 
-ROADINTEL's command `worldbank-kenya-crash-coverage` creates one aggregate coverage run per source file. It does not map records to the canonical event schema or enable hotspot analysis or a dashboard. The source's crowdsourced origin and documented algorithm errors must be considered in any future study; revisit event-level analysis only if the applicable terms explicitly permit it and completeness, coverage, exposure, and evaluation are established.
+ROADINTEL's command `worldbank-kenya-crash-coverage` creates one aggregate coverage run per source file. It does not map records to the canonical event schema or enable hotspot analysis. The local portfolio dashboard displays only the separate annual source-row coverage, not event-level data. The source's crowdsourced origin and documented algorithm errors must be considered in any future study; revisit event-level analysis only if the applicable terms explicitly permit it and completeness, coverage, exposure, and evaluation are established.
 
 ## Sources
 
