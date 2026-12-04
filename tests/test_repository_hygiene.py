@@ -87,6 +87,21 @@ class RepositoryHygieneTests(unittest.TestCase):
             }.issubset(ignored_paths)
         )
 
+    def test_devcontainer_keeps_streamlit_cors_and_xsrf_protection_enabled(self) -> None:
+        config = (ROOT / ".devcontainer" / "devcontainer.json").read_text(
+            encoding="utf-8"
+        )
+        disabled_protection = re.search(
+            r"--server\.enable(?:CORS|XsrfProtection)[=\s]+false",
+            config,
+            flags=re.IGNORECASE,
+        )
+
+        self.assertIsNone(
+            disabled_protection,
+            "The dev container must not disable Streamlit browser protections.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
