@@ -306,17 +306,18 @@ def _render_osm_profile() -> None:
     if paths is None:
         return
     if paths:
-        map_data = []
+        paths_by_style: dict[
+            tuple[tuple[int, ...], float],
+            list[dict[str, Any]],
+        ] = {}
         for row in paths:
             if row["coordinates"]:
                 color, width = _osm_road_style(str(row["highway"]))
-                map_data.append(
+                paths_by_style.setdefault((tuple(color), width), []).append(
                     {
                         "osm_way_id": row["osm_way_id"],
                         "highway": row["highway"],
                         "coordinates": row["coordinates"],
-                        "color": color,
-                        "width": width,
                     }
                 )
         south = float(selected_run["bbox_south"])
@@ -331,13 +332,14 @@ def _render_osm_profile() -> None:
                     "PathLayer",
                     data=map_data,
                     get_path="coordinates",
-                    get_color="color",
-                    get_width="width",
+                    get_color=list(color),
+                    get_width=width,
                     width_units="pixels",
                     width_min_pixels=1,
                     pickable=True,
                     auto_highlight=True,
                 )
+                for (color, width), map_data in paths_by_style.items()
             ],
             initial_view_state=pdk.ViewState(
                 latitude=(south + north) / 2,
