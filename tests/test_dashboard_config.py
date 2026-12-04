@@ -9,6 +9,7 @@ import pandas as pd
 from roadintel.dashboard.app import (
     _indicator_chart,
     _licensed_coverage_enabled,
+    _osm_road_style,
     _render_sources_and_quality,
     _setting,
 )
@@ -123,6 +124,16 @@ class DashboardConfigTests(unittest.TestCase):
         )
         self.assertEqual(frames[2]["Status"].tolist(), ["PASS", "PASS"])
         self.assertEqual(frames[2]["Missing observations"].tolist(), ["46", "—"])
+
+    def test_osm_road_styles_deemphasize_minor_paths(self) -> None:
+        major_color, major_width = _osm_road_style("trunk")
+        local_color, local_width = _osm_road_style("residential")
+        path_color, path_width = _osm_road_style("footway")
+
+        self.assertGreater(major_width, local_width)
+        self.assertGreater(local_width, path_width)
+        self.assertNotEqual(major_color, local_color)
+        self.assertLess(path_color[3], major_color[3])
 
 
 if __name__ == "__main__":

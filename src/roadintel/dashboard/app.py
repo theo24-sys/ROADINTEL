@@ -80,6 +80,39 @@ def _indicator_chart(data: pd.DataFrame) -> alt.Chart:
     )
 
 
+def _osm_road_style(highway: str) -> tuple[list[int], float]:
+    if highway in {
+        "motorway",
+        "motorway_link",
+        "trunk",
+        "trunk_link",
+        "primary",
+        "primary_link",
+    }:
+        return [188, 87, 68, 225], 2.2
+    if highway in {
+        "secondary",
+        "secondary_link",
+        "tertiary",
+        "tertiary_link",
+    }:
+        return [201, 143, 66, 205], 1.6
+    if highway in {"residential", "living_street", "unclassified"}:
+        return [57, 118, 153, 185], 1.15
+    if highway in {
+        "service",
+        "track",
+        "path",
+        "footway",
+        "pedestrian",
+        "cycleway",
+        "steps",
+        "bridleway",
+    }:
+        return [123, 142, 153, 125], 0.8
+    return [100, 119, 132, 150], 1.0
+
+
 def _load_profile(reader: Callable[[Any], Any]) -> Any | None:
     database_url = _setting("ROADINTEL_DATABASE_URL")
     if not database_url:
@@ -273,15 +306,19 @@ def _render_osm_profile() -> None:
     if paths is None:
         return
     if paths:
-        map_data = [
-            {
-                "osm_way_id": row["osm_way_id"],
-                "highway": row["highway"],
-                "coordinates": row["coordinates"],
-            }
-            for row in paths
-            if row["coordinates"]
-        ]
+        map_data = []
+        for row in paths:
+            if row["coordinates"]:
+                color, width = _osm_road_style(str(row["highway"]))
+                map_data.append(
+                    {
+                        "osm_way_id": row["osm_way_id"],
+                        "highway": row["highway"],
+                        "coordinates": row["coordinates"],
+                        "color": color,
+                        "width": width,
+                    }
+                )
         south = float(selected_run["bbox_south"])
         west = float(selected_run["bbox_west"])
         north = float(selected_run["bbox_north"])
@@ -294,10 +331,10 @@ def _render_osm_profile() -> None:
                     "PathLayer",
                     data=map_data,
                     get_path="coordinates",
-                    get_color=[35, 115, 190],
-                    get_width=4,
+                    get_color="color",
+                    get_width="width",
                     width_units="pixels",
-                    width_min_pixels=2,
+                    width_min_pixels=1,
                     pickable=True,
                     auto_highlight=True,
                 )
@@ -313,6 +350,11 @@ def _render_osm_profile() -> None:
         st.caption(
             "Road geometries from the selected OSM extract. This is a road "
             "inventory map, not a crash or hotspot map."
+        )
+        st.caption(
+            "Line color and width group OSM highway classes only: red for major "
+            "routes, amber for secondary/tertiary, slate for local streets, and "
+            "pale gray for service roads and paths. Styling does not encode risk."
         )
         st.pydeck_chart(deck, height=450, width="stretch")
     else:
