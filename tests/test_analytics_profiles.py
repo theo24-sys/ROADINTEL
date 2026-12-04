@@ -7,10 +7,13 @@ from unittest.mock import patch
 from roadintel.analytics.profiles import (
     available_crash_coverage_variants,
     latest_crash_coverage,
+    latest_crash_coverage_summary,
     latest_indicator_observations,
+    latest_indicator_run_summary,
     marts_schema,
     osm_highway_distribution,
     osm_inventory_runs,
+    osm_run_quality_summary,
     osm_road_paths,
 )
 
@@ -73,6 +76,58 @@ class SourceProfileTests(unittest.TestCase):
         self.assertEqual(connection.parameters, ("manualcode", "manualcode"))
         self.assertIn('"crash_source_coverage_yearly"', connection.query)
         self.assertNotIn(" join ", connection.query.casefold())
+
+    def test_latest_run_summaries_are_source_isolated_and_parameterized(self) -> None:
+        indicator_connection = FakeConnection(
+            [
+                {
+                    "run_id": "indicator-run",
+                    "observation_count": 66,
+                    "missing_count": 46,
+                    "quality_issue_count": 0,
+                }
+            ]
+        )
+        coverage_connection = FakeConnection(
+            [
+                {
+                    "run_id": "coverage-run",
+                    "source_variant": "manualcode",
+                    "accepted_source_row_count": 101,
+                }
+            ]
+        )
+        osm_connection = FakeConnection(
+            [{"run_id": "osm-run", "way_count": 457, "geometry_issue_count": 0}]
+        )
+
+        indicator = latest_indicator_run_summary(indicator_connection)
+        coverage = latest_crash_coverage_summary(
+            coverage_connection,
+            "manualcode",
+        )
+        osm = osm_run_quality_summary(osm_connection, "osm-run")
+
+        self.assertEqual(indicator["observation_count"], 66)
+        self.assertEqual(indicator["quality_issue_count"], 0)
+        self.assertEqual(coverage["accepted_source_row_count"], 101)
+        self.assertEqual(coverage_connection.parameters, ("manualcode", "manualcode"))
+        self.assertEqual(osm["way_count"], 457)
+        self.assertEqual(osm_connection.parameters, ("osm-run",))
+        for connection, relation in (
+            (indicator_connection, '"national_road_mortality_yearly"'),
+            (coverage_connection, '"crash_source_coverage_yearly"'),
+            (osm_connection, '"osm_road_segments"'),
+        ):
+            self.assertIn(relation, connection.query)
+            self.assertNotIn(" join ", connection.query.casefold())
+
+    def test_crash_summary_rejects_unknown_variant_before_query(self) -> None:
+        connection = FakeConnection()
+
+        with self.assertRaisesRegex(ValueError, "source_variant"):
+            latest_crash_coverage_summary(connection, "unexpected")
+        self.assertIsNone(connection.query)
 
     def test_unknown_crash_variant_fails_before_query(self) -> None:
         connection = FakeConnection()

@@ -23,7 +23,7 @@ Combining the national mortality series with a road-network snapshot would not c
 5. **World Bank source coverage:** report yearly counts of accepted CSV rows and aggregate validation counts only; do not describe them as verified crash, victim, or fatality counts.
 6. **Weather-context quality profile:** for explicitly requested NASA POWER locations and dates, summarize source coverage and missing values, without describing the gridded values as street-level observations.
 
-ROADINTEL's M7 profiles and M8 dashboard present the national indicator, licensed-source row coverage, and bounded OSM inventory independently. The dashboard reads one mart per panel, preserves indicator gaps, and reports licensed coverage only as source-row counts. NASA POWER remains a separate CSV profile and is not included in the database dashboard.
+ROADINTEL's M7 profiles and M8 dashboard present the national indicator, licensed-source row coverage, and bounded OSM inventory independently. The dashboard reads one mart per source panel, preserves indicator gaps, and reports licensed coverage only as source-row counts. Its source/run summary includes only successfully loaded snapshots and live checks on current mart rows; it does not expose failed Prefect runs or historical dbt test results. NASA POWER remains a separate CSV profile and is not included in the database dashboard.
 
 ## Gates for integrated analytics
 
@@ -40,4 +40,4 @@ Until these gates are met, ROADINTEL reports ingestion quality and source covera
 
 ## Portfolio dashboard boundary
 
-The local dashboard is a read-only presentation of source-specific coverage and quality. It is not a crash-risk product: no licensed row-level data, external joins, hotspot rankings, or causal claims are displayed. It requires the user to build the dbt marts and provide a local PostgreSQL connection.
+The dashboard is a read-only presentation of source-specific coverage and quality. It is not a crash-risk product: no licensed row-level data, external joins, hotspot rankings, or causal claims are displayed. It requires the user to build the dbt marts and provide a read-only PostgreSQL connection.

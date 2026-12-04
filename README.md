@@ -16,7 +16,7 @@ ROADINTEL is a portfolio project for reproducible road-safety data engineering i
 - A bounded OpenStreetMap road-way adapter and verified, transactional PostGIS loader with ODbL attribution.
 - A separate NASA POWER daily weather adapter for explicit points and date ranges; weather remains environmental context, not crash-risk evidence.
 - Separate dbt marts and read-only profiles for national mortality, annual source-row coverage, and bounded OSM inventory.
-- A local portfolio dashboard for source-specific data quality and coverage; it does not join sources or estimate road risk.
+- A read-only portfolio dashboard with source coverage, loaded-run summaries, live quality checks, and an OSM road-inventory map; it does not join sources or estimate road risk.
 - No event-level crash source is loaded into ROADINTEL. The archived HDX workbook lacks a verified stable source ID and has dates that conflict with catalog coverage metadata. The World Bank microdata access request is approved, but its licensed terms restrict use to the approved scope and aggregated outputs.
 
 The crash CSV flow processes reported records only. It does not estimate actual crash incidence, exposure-adjusted risk, causation, or future accident probability.
@@ -31,34 +31,83 @@ The crash CSV flow processes reported records only. It does not estimate actual 
 
 These domains must not be joined by treating a national annual rate as a crash event. Any later analytical integration will need explicit geographic and temporal rules.
 
+## Source catalog and coverage boundaries
+
+The dashboard's **Sources, runs & quality** page reports the latest data actually loaded into its marts. Coverage values are snapshot counts, not a guarantee of complete source coverage.
+
+| Source | Data grain and current use | Dashboard availability | Key limitation |
+|---|---|---|---|
+| World Bank / WHO `SH.STA.TRAF.P5` | Annual national road-mortality indicator for Kenya | Included | Country-level rate; not a crash count or location |
+| World Bank Kenya crash microdata | Annual accepted source-row aggregates only | Optional; hidden unless explicitly enabled | Not verified crashes, casualties, or fatalities; no event rows are loaded |
+| OpenStreetMap | Road-way geometries from one explicit bounded query | Included; selected extract is mapped | Road inventory only; not crash exposure, safety, or risk |
+| HDX archived workbook | Privacy-minimized annual source-row coverage | Local adapter output; not connected to the dashboard database | Workbook dates conflict with catalog metadata and it has no verified stable record ID |
+| NASA POWER | Daily weather for explicit locations and date ranges | Separate CSV output; not connected to the dashboard database | Environmental context, not street-level observations or crash-risk evidence |
+| Sample crash CSV | Invented demonstration records | Local validation demo only | Synthetic data; never evidence about real road safety |
+
+Licensed source files, raw acquisitions, and staging outputs are not dashboard inputs or repository assets. Database credentials are supplied separately through Streamlit Secrets or a local ignored environment file, never committed to the repository. See [analytics readiness](docs/analytics_readiness.md) for definitions, methodology gates, and interpretation limits.
+
+## Architecture
+
 ```mermaid
-flowchart LR
-  crash["Synthetic demonstration CSV"] --> crashpipe["Existing CSV validation pipeline"]
-  hdx["HDX archived XLSX<br/>(public CC BY metadata)"] --> hdxprofile["Validate COUNTY and date only<br/>exclude names and narratives"]
-  hdxprofile --> hdxstage["Annual source-row counts<br/>not crash counts"]
-  wb["World Bank Indicators API<br/>SH.STA.TRAF.P5"] --> wbraw["Raw response bundle"]
-  wbraw --> wbvalidate["Validate pages, schema, values and provenance"]
-  wbvalidate --> wbstage["National-indicator staging CSV"]
-  wbstage --> wbdb["PostgreSQL<br/>stg_world_bank_national_indicator"]
-  osm["Overpass API or OSM map API<br/>explicit Kenya bbox"] --> osmraw["Raw request and response"]
-  osmraw --> osmvalidate["Validate ways, tags, geometry and provenance"]
-  osmvalidate --> osmstage["OSM road staging CSV"]
-  osmstage --> osmdb["PostGIS<br/>stg_osm_road_segment"]
-  nasa["NASA POWER Daily API<br/>explicit point and dates"] --> nasaraw["Exact request and response bundle"]
-  nasaraw --> nasavalidate["Validate complete daily coverage,<br/>parameters and provenance"]
-  nasavalidate --> nasastage["Weather-context staging CSV"]
-  nasastage -. "context only; no crash join" .-> future
-  hdxstage -. "coverage profile only" .-> future
-  wbdb -. "no crash-event join" .-> future["Analytics blocked until permitted event-level data and valid study design"]
-  osmdb -. "no crash-event join" .-> future
-  crashpipe -. "synthetic fixtures only" .-> future
-  wbcrash["World Bank licensed CSV<br/>manualcode / algorithmcode"] --> wbprofile["Validate date, ID and coordinate fields<br/>in memory; no row-level output"]
-  wbprofile --> wbcoverage["Annual source-row counts<br/>not verified crash/fatality counts"]
-  wbcoverage --> wbcoveragedb["PostgreSQL<br/>stg_worldbank_kenya_crash_coverage"]
-  wbcoveragedb -. "no external joins" .-> future
-  wbcoveragedb --> coverageMart["dbt annual source-row coverage view"]
-  wbdb --> indicatorMart["dbt national-indicator view"]
-  osmdb --> osmMart["dbt road-network view"]
+flowchart TB
+  subgraph Sources
+    wdi["World Bank Indicators API<br/>SH.STA.TRAF.P5"]
+    osmapi["OSM API / Overpass<br/>explicit Kenya bounding box"]
+    licensed["Licensed crash CSVs<br/>local only"]
+    hdx["HDX workbook<br/>local adapter"]
+    nasa["NASA POWER API<br/>explicit point and dates"]
+    sample["Synthetic sample CSV"]
+  end
+
+  subgraph Ingestion["Validation and orchestration"]
+    indicatorflow["World Bank adapter<br/>pagination, schema, provenance"]
+    osmflow["OSM adapter<br/>ways, tags, geometry, attribution"]
+    coverageflow["Aggregate-only adapter<br/>validate in memory; no row outputs"]
+    hdxflow["Privacy-minimized adapter<br/>annual source-row counts"]
+    weatherflow["Weather adapter<br/>complete date coverage"]
+    csvflow["CSV validation pipeline<br/>curated, quarantine, manifest"]
+    prefect["Prefect flows<br/>bounded retries and run tracking"]
+  end
+
+  subgraph Storage["PostgreSQL / PostGIS and local outputs"]
+    indicatorstage["National indicator staging"]
+    osmstage["Bounded OSM road staging"]
+    coveragestage["Annual licensed source-row aggregates"]
+    localoutputs["Local-only HDX / NASA outputs<br/>no dashboard database loader"]
+    csvoutputs["Synthetic CSV demo outputs"]
+  end
+
+  subgraph Warehouse["dbt warehouse"]
+    indicatormart["National indicator mart"]
+    osmmart["OSM road inventory mart"]
+    coveragemart["Annual source-row coverage mart"]
+    dbttests["dbt data tests<br/>quality and grain checks"]
+  end
+
+  subgraph Presentation["Read-only Streamlit dashboard"]
+    dashboard["Source profiles, coverage,<br/>loaded-run checks, methodology"]
+    map["Selected OSM road map<br/>inventory only"]
+  end
+
+  wdi --> indicatorflow --> indicatorstage
+  osmapi --> osmflow --> osmstage
+  licensed --> coverageflow --> coveragestage
+  hdx --> hdxflow --> localoutputs
+  nasa --> weatherflow --> localoutputs
+  sample --> csvflow --> csvoutputs
+  prefect -. orchestrates .-> indicatorflow
+  prefect -. orchestrates .-> osmflow
+  prefect -. orchestrates .-> coverageflow
+  indicatorstage --> indicatormart
+  osmstage --> osmmart
+  coveragestage --> coveragemart
+  indicatormart --> dashboard
+  osmmart --> dashboard
+  osmmart --> map
+  coveragemart --> dashboard
+  indicatormart -. tested by .-> dbttests
+  osmmart -. tested by .-> dbttests
+  coveragemart -. tested by .-> dbttests
 ```
 
 ## Licensed World Bank crash source: aggregate coverage only
@@ -229,7 +278,17 @@ M7 provides independent summaries of the latest loaded mart run for each source:
 - Licensed crash-source coverage is selected and displayed one variant at a time. Values are accepted source-row counts, not crash, casualty, or fatality counts.
 - The OSM profile maps road geometries and describes the selected extract's way count, bounding box, and highway-tag distribution. It is a road inventory, not crash data, exposure, a hotspot map, or a safety measure.
 
-M8 presents these profiles in a local, read-only Streamlit dashboard. Each panel queries only its own mart; there are no cross-domain joins. The selected OSM extract is shown as a road-network map with OpenStreetMap attribution, not crash locations or hotspots. NASA POWER remains separate because it has no database loader. The dashboard does not display source CSVs, event-level licensed records, or crash-risk rankings.
+M8 presents these profiles in a read-only Streamlit dashboard. Its **Sources, runs & quality** page documents source scope, reports loaded coverage, and evaluates live checks on the latest loaded mart rows. The checks are not a Prefect failure history or dbt test-run history; run `dbt build` separately to execute warehouse tests. The **Method & limitations** page explains the interpretation boundaries. Each data query reads only its own mart; there are no cross-domain joins. The dashboard does not display source CSVs, event-level licensed records, or crash-risk rankings.
+
+### Portfolio demo
+
+The demo follows the data from validation through the warehouse to the dashboard:
+
+1. Run the synthetic CSV example and the unit tests using the commands in [Run locally](#run-locally). The sample records are invented and demonstrate validation/quarantine behavior only.
+2. For the live-data walkthrough, follow the [local demo](docs/portfolio_report.md#local-demo) to fetch the public World Bank indicator and a small bounded OSM extract, load them into PostGIS, and build the dbt marts.
+3. Open the dashboard and review **National indicator**, **OSM road inventory**, **Sources, runs & quality**, and **Method & limitations**. Enable **Source-row coverage** only if public display of the approved aggregates is authorized.
+
+This demonstration intentionally does not produce crash hotspots: no event-level crash locations are loaded or joined to road geometry.
 
 Install the presentation extra alongside the warehouse and orchestration tools:
 
@@ -260,7 +319,7 @@ ROADINTEL_MARTS_SCHEMA = "public_roadintel_marts"
 ROADINTEL_SHOW_LICENSED_COVERAGE = "false"
 ```
 
-Use a dedicated database role with `SELECT` access only to the public marts required by the dashboard; do not use a Supabase service-role key or database owner credentials. Never commit secrets. The licensed-source coverage panel is disabled by default because public redistribution permission has not been established. To view it during a local, authorized session, explicitly set `$env:ROADINTEL_SHOW_LICENSED_COVERAGE = "true"` before launching Streamlit. Do not enable it online unless the source terms explicitly permit public sharing.
+Use a dedicated database role with `SELECT` access only to the marts required by the dashboard; do not use a Supabase service-role key or database owner credentials. Put connection credentials only in Streamlit Community Cloud's Secrets settings or a local ignored `.env`; never commit them. The repository hygiene test checks that licensed CSVs, raw/staging/processed data, and common secret files are not tracked, and that production code has no embedded PostgreSQL URL credentials. It cannot inspect Streamlit Cloud's Secrets or deployed runtime; verify those settings separately and rotate any credential that has been exposed. The licensed-source coverage panel is disabled by default. If you have explicit authorization for public display of the annual aggregates, set `ROADINTEL_SHOW_LICENSED_COVERAGE = "true"` in Streamlit Secrets; never upload the licensed source CSVs or expose event-level rows.
 
 OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike requirements before redistributing a derived database. See the [official copyright and license notice](https://www.openstreetmap.org/copyright), [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API), and [OSM API v0.6 map endpoint documentation](https://wiki.openstreetmap.org/wiki/API_v0.6#Map_Data).
 

@@ -23,7 +23,9 @@ The system therefore:
 
 - **National indicator:** observed annual country-level mortality values and missing-observation counts. Missing years remain missing.
 - **Licensed source coverage:** accepted input-row counts by year, one source variant at a time. These are not verified crashes, casualties, or fatalities. No source files or event-level rows are shown.
-- **OSM inventory:** way counts, bounding box, and highway-tag distribution for an explicitly selected extract. This is not a road-safety measure.
+- **OSM inventory:** a map, way counts, bounding box, and highway-tag distribution for an explicitly selected extract. This is not a road-safety measure.
+- **Sources, runs & quality:** source scope, latest successfully loaded snapshots, and live checks of current mart rows. This is not a complete Prefect failure history or dbt test-run history.
+- **Method & limitations:** source definitions, missing-data handling, and gates for any future integrated analysis.
 
 No values are joined across panels. The dashboard does not identify hotspots, rank road segments, estimate causal effects, or infer risk from source-row counts.
 
@@ -70,7 +72,13 @@ No values are joined across panels. The dashboard does not identify hotspots, ra
    .\.venv\Scripts\streamlit.exe run src\roadintel\dashboard\app.py
    ```
 
+   Review the national indicator, OSM road inventory, source coverage, loaded-run checks, and methodology/limitations pages. The OSM map shows road inventory only; it does not mark crashes or hotspots.
+
 For acquisition and scheduling commands, see the project [README](../README.md). Local demo data, raw payloads, and licensed source files are not included in the repository.
+
+## Deployment safety
+
+The repository includes only the explicitly synthetic crash fixture, not licensed crash CSVs or private raw acquisitions. The repository hygiene tests fail if restricted data paths, licensed source filenames, common secret files, or embedded PostgreSQL URL credentials are found in tracked inputs or production code. Configure the dashboard database URL only through Streamlit Secrets and use a database role restricted to `SELECT` on the marts. The repository checks cannot inspect Streamlit Cloud's Secrets or deployed runtime; verify those separately.
 
 ## Interpretation and reuse limits
 

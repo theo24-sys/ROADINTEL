@@ -9,6 +9,7 @@ import pandas as pd
 from roadintel.dashboard.app import (
     _indicator_chart,
     _licensed_coverage_enabled,
+    _render_sources_and_quality,
     _setting,
 )
 
@@ -71,6 +72,57 @@ class DashboardConfigTests(unittest.TestCase):
         self.assertFalse(chart["encoding"]["y"]["scale"]["zero"])
         dataset_name = chart["data"]["name"]
         self.assertEqual(chart["datasets"][dataset_name][1]["indicator_value"], 28.3)
+
+    def test_summary_page_does_not_query_licensed_data_when_disabled(self) -> None:
+        indicator = {
+            "run_id": "indicator-run",
+            "loaded_at": "2026-12-04T00:00:00+00:00",
+            "observation_count": 66,
+            "observed_count": 20,
+            "missing_count": 46,
+            "first_year": 1960,
+            "last_year": 2025,
+            "quality_issue_count": 0,
+        }
+        osm_run = {
+            "run_id": "osm-run",
+            "retrieved_at": "2026-12-04T00:00:00+00:00",
+            "way_count": 457,
+            "bbox_south": -1.295,
+            "bbox_west": 36.815,
+            "bbox_north": -1.285,
+            "bbox_east": 36.825,
+        }
+        osm_quality = {
+            "run_id": "osm-run",
+            "geometry_issue_count": 0,
+            "highway_issue_count": 0,
+            "attribution_issue_count": 0,
+        }
+
+        with patch(
+            "roadintel.dashboard.app._load_profile",
+            side_effect=[indicator, [osm_run], osm_quality],
+        ) as load_profile:
+            with patch("roadintel.dashboard.app.st") as streamlit:
+                _render_sources_and_quality(show_licensed_coverage=False)
+
+        self.assertEqual(load_profile.call_count, 3)
+        frames = [
+            call.args[0]
+            for call in streamlit.dataframe.call_args_list
+        ]
+        self.assertEqual(len(frames), 3)
+        self.assertIn(
+            "Hidden; optional panel is disabled",
+            frames[0]["Loaded coverage"].tolist(),
+        )
+        self.assertNotIn(
+            "Licensed source (algorithmcode)",
+            frames[1]["Source"].tolist(),
+        )
+        self.assertEqual(frames[2]["Status"].tolist(), ["PASS", "PASS"])
+        self.assertEqual(frames[2]["Missing observations"].tolist(), ["46", "—"])
 
 
 if __name__ == "__main__":

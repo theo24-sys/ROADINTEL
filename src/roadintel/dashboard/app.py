@@ -17,11 +17,14 @@ from streamlit.errors import StreamlitSecretNotFoundError
 from roadintel.analytics.profiles import (
     available_crash_coverage_variants,
     latest_crash_coverage,
+    latest_crash_coverage_summary,
     latest_indicator_observations,
+    latest_indicator_run_summary,
     marts_schema,
     osm_highway_distribution,
     osm_inventory_runs,
     osm_road_paths,
+    osm_run_quality_summary,
 )
 
 
@@ -339,6 +342,243 @@ def _render_osm_profile() -> None:
     )
 
 
+def _render_sources_and_quality(show_licensed_coverage: bool) -> None:
+    st.header("Data sources and coverage")
+    st.caption(
+        "Coverage describes data loaded into ROADINTEL, not completeness of "
+        "the source or national coverage."
+    )
+
+    indicator = _load_profile(latest_indicator_run_summary)
+    osm_runs = _load_profile(osm_inventory_runs)
+    latest_osm_run = osm_runs[0] if osm_runs else None
+    osm_quality = (
+        _load_profile(
+            lambda connection: osm_run_quality_summary(
+                connection,
+                str(latest_osm_run["run_id"]),
+            )
+        )
+        if latest_osm_run
+        else None
+    )
+
+    coverage_summaries: list[dict[str, Any]] = []
+    coverage_query_failed = False
+    if show_licensed_coverage:
+        variants = _load_profile(available_crash_coverage_variants)
+        if variants is None:
+            coverage_query_failed = True
+        elif variants:
+            for source_variant in variants:
+                summary = _load_profile(
+                    lambda connection, variant=source_variant: (
+                        latest_crash_coverage_summary(connection, variant)
+                    )
+                )
+                if summary:
+                    coverage_summaries.append(summary)
+                else:
+                    coverage_query_failed = True
+
+    indicator_coverage = (
+        f"{indicator['first_year']}–{indicator['last_year']}; "
+        f"{indicator['observation_count']} annual observations "
+        f"({indicator['observed_count']} observed, "
+        f"{indicator['missing_count']} missing)"
+        if indicator
+        else "No loaded run"
+    )
+    osm_coverage = (
+        f"{latest_osm_run['way_count']} ways; bbox "
+        f"{float(latest_osm_run['bbox_south']):.4f}, "
+        f"{float(latest_osm_run['bbox_west']):.4f}, "
+        f"{float(latest_osm_run['bbox_north']):.4f}, "
+        f"{float(latest_osm_run['bbox_east']):.4f}"
+        if latest_osm_run
+        else "No loaded run"
+    )
+    source_rows = [
+        {
+            "Source": "World Bank / WHO road-mortality indicator",
+            "Geographic / temporal scope": "Kenya; annual country-level observations",
+            "Loaded coverage": indicator_coverage,
+            "Interpretation": "A national rate, not crash counts or locations.",
+        },
+        {
+            "Source": "OpenStreetMap",
+            "Geographic / temporal scope": "Explicit, bounded query area",
+            "Loaded coverage": osm_coverage,
+            "Interpretation": "Road inventory only; not crash exposure or risk.",
+        },
+    ]
+    if show_licensed_coverage:
+        if coverage_summaries:
+            for summary in coverage_summaries:
+                source_rows.append(
+                    {
+                        "Source": (
+                            "Licensed World Bank crash source — "
+                            f"{summary['source_variant']}"
+                        ),
+                        "Geographic / temporal scope": "Kenya; annual aggregates",
+                        "Loaded coverage": (
+                            f"{summary['first_year']}–{summary['last_year']}; "
+                            f"{summary['annual_row_count']} year rows; "
+                            f"{summary['accepted_source_row_count']:,} accepted "
+                            "source rows"
+                        ),
+                        "Interpretation": (
+                            "Accepted source-row counts, not verified crashes "
+                            "or fatalities."
+                        ),
+                    }
+                )
+        elif coverage_query_failed:
+            source_rows.append(
+                {
+                    "Source": "Licensed World Bank crash source",
+                    "Geographic / temporal scope": "Kenya; annual aggregates",
+                    "Loaded coverage": "Unavailable; query error shown above",
+                    "Interpretation": "No event-level records are displayed.",
+                }
+            )
+        else:
+            source_rows.append(
+                {
+                    "Source": "Licensed World Bank crash source",
+                    "Geographic / temporal scope": "Kenya; annual aggregates",
+                    "Loaded coverage": "No aggregate run loaded",
+                    "Interpretation": "No event-level records are displayed.",
+                }
+            )
+    else:
+        source_rows.append(
+            {
+                "Source": "Licensed World Bank crash source",
+                "Geographic / temporal scope": "Kenya; annual aggregates",
+                "Loaded coverage": "Hidden; optional panel is disabled",
+                "Interpretation": "No query is made while the panel is disabled.",
+            }
+        )
+    source_rows.extend(
+        [
+            {
+                "Source": "HDX archived workbook",
+                "Geographic / temporal scope": "Local adapter output only",
+                "Loaded coverage": "Not loaded into the dashboard database",
+                "Interpretation": (
+                    "Annual source-row coverage only; not crash incidence."
+                ),
+            },
+            {
+                "Source": "NASA POWER",
+                "Geographic / temporal scope": "Explicit locations and date ranges",
+                "Loaded coverage": "Separate CSV output; no database loader",
+                "Interpretation": (
+                    "Environmental context only; not street-level risk."
+                ),
+            },
+        ]
+    )
+    st.dataframe(pd.DataFrame(source_rows), hide_index=True, width="stretch")
+
+    st.header("Latest loaded runs")
+    st.caption(
+        "These are successfully loaded snapshots. Failed Prefect runs, run "
+        "durations, and historical orchestration state are not stored in these marts."
+    )
+    run_rows: list[dict[str, Any]] = []
+    if indicator:
+        run_rows.append(
+            {
+                "Source": "National indicator",
+                "Run ID": indicator["run_id"],
+                "Loaded at": indicator["loaded_at"],
+                "Rows": int(indicator["observation_count"]),
+                "Row meaning": "Annual observations, including missing values",
+            }
+        )
+    if latest_osm_run:
+        run_rows.append(
+            {
+                "Source": "OSM",
+                "Run ID": latest_osm_run["run_id"],
+                "Loaded at": latest_osm_run["retrieved_at"],
+                "Rows": int(latest_osm_run["way_count"]),
+                "Row meaning": "Road ways in selected bounded extract",
+            }
+        )
+    for summary in coverage_summaries:
+        run_rows.append(
+            {
+                "Source": f"Licensed source ({summary['source_variant']})",
+                "Run ID": summary["run_id"],
+                "Loaded at": summary["loaded_at"],
+                "Rows": int(summary["annual_row_count"]),
+                "Row meaning": "Annual source-row aggregate records",
+            }
+        )
+    if run_rows:
+        st.dataframe(pd.DataFrame(run_rows), hide_index=True, width="stretch")
+    else:
+        st.info("No loaded data runs are available to summarize.")
+
+    st.header("Live data-quality checks")
+    quality_rows: list[dict[str, Any]] = []
+    if indicator:
+        indicator_issues = int(indicator["quality_issue_count"])
+        quality_rows.append(
+            {
+                "Source": "National indicator",
+                "Checks": (
+                    "Missing-value flag consistency; year range "
+                    "(1900–2100)"
+                ),
+                "Missing observations": f"{int(indicator['missing_count']):,}",
+                "Check failures": indicator_issues,
+                "Status": "PASS" if indicator_issues == 0 else "CHECK",
+            }
+        )
+    if osm_quality:
+        geometry_issues = int(osm_quality["geometry_issue_count"])
+        highway_issues = int(osm_quality["highway_issue_count"])
+        attribution_issues = int(osm_quality["attribution_issue_count"])
+        osm_issues = geometry_issues + highway_issues + attribution_issues
+        quality_rows.append(
+            {
+                "Source": "OSM",
+                "Checks": (
+                    "Valid LineString geometry / SRID 4326; highway tag; "
+                    "OpenStreetMap attribution"
+                ),
+                "Missing observations": "—",
+                "Check failures": osm_issues,
+                "Status": "PASS" if osm_issues == 0 else "CHECK",
+            }
+        )
+    for summary in coverage_summaries:
+        issue_count = int(summary["quality_issue_count"])
+        quality_rows.append(
+            {
+                "Source": f"Licensed source ({summary['source_variant']})",
+                "Checks": "Positive source-row counts; year range (1900–2100)",
+                "Missing observations": "—",
+                "Check failures": issue_count,
+                "Status": "PASS" if issue_count == 0 else "CHECK",
+            }
+        )
+    if quality_rows:
+        st.dataframe(pd.DataFrame(quality_rows), hide_index=True, width="stretch")
+    else:
+        st.info("No live data-quality checks are available for loaded runs.")
+    st.caption(
+        "These checks inspect currently loaded mart rows; they are not dbt "
+        "test-run history. Run `dbt build` separately to execute the warehouse "
+        "tests and views."
+    )
+
+
 def main() -> None:
     st.set_page_config(
         page_title="ROADINTEL | Kenya Road Data Profiles",
@@ -378,7 +618,13 @@ def main() -> None:
     tab_names = ["National indicator"]
     if show_licensed_coverage:
         tab_names.append("Source-row coverage")
-    tab_names.extend(["OSM road inventory", "Method & limitations"])
+    tab_names.extend(
+        [
+            "OSM road inventory",
+            "Sources, runs & quality",
+            "Method & limitations",
+        ]
+    )
     tabs = st.tabs(tab_names)
 
     with tabs[0]:
@@ -393,6 +639,8 @@ def main() -> None:
     with tabs[tab_index]:
         _render_osm_profile()
     with tabs[tab_index + 1]:
+        _render_sources_and_quality(show_licensed_coverage)
+    with tabs[tab_index + 2]:
         st.header("Responsible interpretation")
         st.markdown(
             """

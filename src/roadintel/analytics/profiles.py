@@ -56,6 +56,36 @@ def latest_indicator_observations(connection: Any) -> list[dict[str, Any]]:
     )
 
 
+def latest_indicator_run_summary(connection: Any) -> dict[str, Any] | None:
+    relation = _relation("national_road_mortality_yearly")
+    rows = _fetch_rows(
+        connection,
+        f"""
+        SELECT
+            run_id,
+            MAX(acquired_at) AS loaded_at,
+            COUNT(*) AS observation_count,
+            COUNT(*) FILTER (WHERE indicator_value IS NOT NULL) AS observed_count,
+            COUNT(*) FILTER (WHERE value_is_missing) AS missing_count,
+            MIN(observation_year) AS first_year,
+            MAX(observation_year) AS last_year,
+            COUNT(*) FILTER (
+                WHERE value_is_missing <> (indicator_value IS NULL)
+                   OR observation_year NOT BETWEEN 1900 AND 2100
+            ) AS quality_issue_count
+        FROM {relation}
+        WHERE run_id = (
+            SELECT run_id
+            FROM {relation}
+            ORDER BY acquired_at DESC NULLS LAST, observation_year DESC, run_id DESC
+            LIMIT 1
+        )
+        GROUP BY run_id
+        """,
+    )
+    return rows[0] if rows else None
+
+
 def available_crash_coverage_variants(connection: Any) -> list[str]:
     relation = _relation("crash_source_coverage_yearly")
     rows = _fetch_rows(
@@ -99,6 +129,45 @@ def latest_crash_coverage(
     )
 
 
+def latest_crash_coverage_summary(
+    connection: Any,
+    source_variant: str,
+) -> dict[str, Any] | None:
+    if source_variant not in SOURCE_VARIANTS:
+        raise ValueError(f"source_variant must be one of {SOURCE_VARIANTS}")
+
+    relation = _relation("crash_source_coverage_yearly")
+    rows = _fetch_rows(
+        connection,
+        f"""
+        SELECT
+            run_id,
+            source_variant,
+            COALESCE(MAX(acquired_at), MAX(ingested_at)) AS loaded_at,
+            COUNT(*) AS annual_row_count,
+            SUM(source_record_count) AS accepted_source_row_count,
+            MIN(observation_year) AS first_year,
+            MAX(observation_year) AS last_year,
+            COUNT(*) FILTER (
+                WHERE source_record_count <= 0
+                   OR observation_year NOT BETWEEN 1900 AND 2100
+            ) AS quality_issue_count
+        FROM {relation}
+        WHERE source_variant = %s
+          AND run_id = (
+              SELECT run_id
+              FROM {relation}
+              WHERE source_variant = %s
+              ORDER BY acquired_at DESC NULLS LAST, ingested_at DESC, run_id DESC
+              LIMIT 1
+          )
+        GROUP BY run_id, source_variant
+        """,
+        (source_variant, source_variant),
+    )
+    return rows[0] if rows else None
+
+
 def osm_inventory_runs(connection: Any) -> list[dict[str, Any]]:
     relation = _relation("osm_road_segments")
     return _fetch_rows(
@@ -135,6 +204,39 @@ def osm_highway_distribution(
         """,
         (run_id,),
     )
+
+
+def osm_run_quality_summary(
+    connection: Any,
+    run_id: str,
+) -> dict[str, Any] | None:
+    relation = _relation("osm_road_segments")
+    rows = _fetch_rows(
+        connection,
+        f"""
+        SELECT
+            run_id,
+            MAX(retrieved_at) AS loaded_at,
+            COUNT(*) AS way_count,
+            COUNT(*) FILTER (
+                WHERE geometry IS NULL
+                   OR ST_SRID(geometry) <> 4326
+                   OR ST_GeometryType(geometry) <> 'ST_LineString'
+                   OR NOT ST_IsValid(geometry)
+            ) AS geometry_issue_count,
+            COUNT(*) FILTER (
+                WHERE highway IS NULL OR BTRIM(highway) = ''
+            ) AS highway_issue_count,
+            COUNT(*) FILTER (
+                WHERE attribution IS DISTINCT FROM '© OpenStreetMap contributors'
+            ) AS attribution_issue_count
+        FROM {relation}
+        WHERE run_id = %s
+        GROUP BY run_id
+        """,
+        (run_id,),
+    )
+    return rows[0] if rows else None
 
 
 def osm_road_paths(
