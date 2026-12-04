@@ -227,9 +227,9 @@ M7 provides independent summaries of the latest loaded mart run for each source:
 
 - The national indicator profile shows observed values and missing-observation counts. It does not fill or interpolate missing years.
 - Licensed crash-source coverage is selected and displayed one variant at a time. Values are accepted source-row counts, not crash, casualty, or fatality counts.
-- The OSM profile describes the selected extract's way count, bounding box, and highway-tag distribution. It is not a safety measure.
+- The OSM profile maps road geometries and describes the selected extract's way count, bounding box, and highway-tag distribution. It is a road inventory, not crash data, exposure, a hotspot map, or a safety measure.
 
-M8 presents these profiles in a local, read-only Streamlit dashboard. Each panel queries only its own mart; there are no cross-domain joins. NASA POWER remains separate because it has no database loader. The dashboard does not display source CSVs, event-level licensed records, or crash-risk rankings.
+M8 presents these profiles in a local, read-only Streamlit dashboard. Each panel queries only its own mart; there are no cross-domain joins. The selected OSM extract is shown as a road-network map with OpenStreetMap attribution, not crash locations or hotspots. NASA POWER remains separate because it has no database loader. The dashboard does not display source CSVs, event-level licensed records, or crash-risk rankings.
 
 Install the presentation extra alongside the warehouse and orchestration tools:
 

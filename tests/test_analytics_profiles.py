@@ -11,6 +11,7 @@ from roadintel.analytics.profiles import (
     marts_schema,
     osm_highway_distribution,
     osm_inventory_runs,
+    osm_road_paths,
 )
 
 
@@ -83,13 +84,29 @@ class SourceProfileTests(unittest.TestCase):
     def test_osm_inventory_and_tag_profiles_use_only_osm_mart(self) -> None:
         runs_connection = FakeConnection([{"run_id": "osm-run", "way_count": 13}])
         tags_connection = FakeConnection([{"highway": "residential", "way_count": 13}])
+        paths_connection = FakeConnection(
+            [
+                {
+                    "osm_way_id": 1,
+                    "highway": "residential",
+                    "coordinates": [[36.8, -1.2], [36.81, -1.21]],
+                }
+            ]
+        )
 
         runs = osm_inventory_runs(runs_connection)
         distribution = osm_highway_distribution(tags_connection, "osm-run")
+        paths = osm_road_paths(paths_connection, "osm-run")
 
         self.assertEqual(runs[0]["way_count"], 13)
         self.assertEqual(distribution[0]["highway"], "residential")
-        for query in (runs_connection.query, tags_connection.query):
+        self.assertEqual(paths[0]["coordinates"], [[36.8, -1.2], [36.81, -1.21]])
+        self.assertEqual(paths_connection.parameters, ("osm-run",))
+        for query in (
+            runs_connection.query,
+            tags_connection.query,
+            paths_connection.query,
+        ):
             self.assertIn('"osm_road_segments"', query)
             self.assertNotIn(" join ", query.casefold())
 

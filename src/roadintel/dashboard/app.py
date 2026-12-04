@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any, Callable
 
+import altair as alt
 import pandas as pd
+import pydeck as pdk
 import psycopg
 import streamlit as st
 from psycopg.rows import dict_row
@@ -18,6 +21,7 @@ from roadintel.analytics.profiles import (
     marts_schema,
     osm_highway_distribution,
     osm_inventory_runs,
+    osm_road_paths,
 )
 
 
@@ -42,6 +46,34 @@ def _licensed_coverage_enabled() -> bool:
         return False
     raise ValueError(
         "ROADINTEL_SHOW_LICENSED_COVERAGE must be a boolean value"
+    )
+
+
+def _indicator_chart(data: pd.DataFrame) -> alt.Chart:
+    return (
+        alt.Chart(data)
+        .mark_circle(size=70)
+        .encode(
+            x=alt.X(
+                "observation_year:O",
+                sort="ascending",
+                axis=alt.Axis(title="Year", labelAngle=-45),
+            ),
+            y=alt.Y(
+                "indicator_value:Q",
+                scale=alt.Scale(zero=False),
+                axis=alt.Axis(title="Rate per 100,000 population"),
+            ),
+            tooltip=[
+                alt.Tooltip("observation_year:O", title="Year"),
+                alt.Tooltip(
+                    "indicator_value:Q",
+                    title="Rate",
+                    format=".2f",
+                ),
+            ],
+        )
+        .properties(height=320)
     )
 
 
@@ -113,12 +145,7 @@ def _render_indicator_profile() -> None:
                 for row in observed
             ]
         )
-        st.scatter_chart(
-            chart,
-            x="observation_year",
-            y="indicator_value",
-            height=320,
-        )
+        st.altair_chart(_indicator_chart(chart), width="stretch")
         st.caption(
             "Points show observed values only. Missing years are not filled, "
             "interpolated, or changed to zero."
@@ -234,6 +261,60 @@ def _render_osm_profile() -> None:
         ),
     )
 
+    paths = _load_profile(
+        lambda connection: osm_road_paths(
+            connection,
+            str(selected_run["run_id"]),
+        )
+    )
+    if paths is None:
+        return
+    if paths:
+        map_data = [
+            {
+                "osm_way_id": row["osm_way_id"],
+                "highway": row["highway"],
+                "coordinates": row["coordinates"],
+            }
+            for row in paths
+            if row["coordinates"]
+        ]
+        south = float(selected_run["bbox_south"])
+        west = float(selected_run["bbox_west"])
+        north = float(selected_run["bbox_north"])
+        east = float(selected_run["bbox_east"])
+        span = max(north - south, east - west)
+        zoom = min(18.0, max(8.0, math.log2(360.0 / span) - 1.0))
+        deck = pdk.Deck(
+            layers=[
+                pdk.Layer(
+                    "PathLayer",
+                    data=map_data,
+                    get_path="coordinates",
+                    get_color=[35, 115, 190],
+                    get_width=4,
+                    width_units="pixels",
+                    width_min_pixels=2,
+                    pickable=True,
+                    auto_highlight=True,
+                )
+            ],
+            initial_view_state=pdk.ViewState(
+                latitude=(south + north) / 2,
+                longitude=(west + east) / 2,
+                zoom=zoom,
+            ),
+            map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+            tooltip={"text": "OSM way: {osm_way_id}\nHighway: {highway}"},
+        )
+        st.caption(
+            "Road geometries from the selected OSM extract. This is a road "
+            "inventory map, not a crash or hotspot map."
+        )
+        st.pydeck_chart(deck, height=450, width="stretch")
+    else:
+        st.info("No OSM road geometries are available for this extract.")
+
     distribution = _load_profile(
         lambda connection: osm_highway_distribution(
             connection,
@@ -252,7 +333,8 @@ def _render_osm_profile() -> None:
         st.bar_chart(chart, x="highway", y="way_count", height=320)
 
     st.caption(
-        "Data © OpenStreetMap contributors; licensed under ODbL 1.0. "
+        "Basemap: CARTO Positron. Road data © OpenStreetMap contributors; "
+        "licensed under ODbL 1.0. "
         "Ways are summarized only within their selected OSM extract."
     )
 

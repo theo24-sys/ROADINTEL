@@ -135,3 +135,23 @@ def osm_highway_distribution(
         """,
         (run_id,),
     )
+
+
+def osm_road_paths(
+    connection: Any,
+    run_id: str,
+) -> list[dict[str, Any]]:
+    relation = _relation("osm_road_segments")
+    return _fetch_rows(
+        connection,
+        f"""
+        SELECT
+            osm_way_id,
+            highway,
+            ST_AsGeoJSON(geometry)::jsonb -> 'coordinates' AS coordinates
+        FROM {relation}
+        WHERE run_id = %s
+        ORDER BY osm_way_id
+        """,
+        (run_id,),
+    )
