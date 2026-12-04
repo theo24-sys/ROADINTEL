@@ -23,7 +23,7 @@ from roadintel.analytics.profiles import (
     marts_schema,
     osm_highway_distribution,
     osm_inventory_runs,
-    osm_road_features,
+    osm_road_paths,
     osm_run_quality_summary,
 )
 
@@ -119,11 +119,14 @@ def _osm_road_layers(roads: list[dict[str, Any]]) -> list[pdk.Layer]:
         list[dict[str, Any]],
     ] = {}
     for road in roads:
-        if road["geometry"]:
+        if road["coordinates"]:
             color, width = _osm_road_style(str(road["highway"]))
             feature = {
                 "type": "Feature",
-                "geometry": road["geometry"],
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": road["coordinates"],
+                },
                 "properties": {
                     "osm_way_id": road["osm_way_id"],
                     "highway": road["highway"],
@@ -333,7 +336,7 @@ def _render_osm_profile() -> None:
     )
 
     roads = _load_profile(
-        lambda connection: osm_road_features(
+        lambda connection: osm_road_paths(
             connection,
             str(selected_run["run_id"]),
         )

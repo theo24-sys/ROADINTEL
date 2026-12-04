@@ -14,7 +14,7 @@ from roadintel.analytics.profiles import (
     osm_highway_distribution,
     osm_inventory_runs,
     osm_run_quality_summary,
-    osm_road_features,
+    osm_road_paths,
 )
 
 
@@ -144,26 +144,19 @@ class SourceProfileTests(unittest.TestCase):
                 {
                     "osm_way_id": 1,
                     "highway": "residential",
-                    "geometry": {
-                        "type": "LineString",
-                        "coordinates": [[36.8, -1.2], [36.81, -1.21]],
-                    },
+                    "coordinates": [[36.8, -1.2], [36.81, -1.21]],
                 }
             ]
         )
 
         runs = osm_inventory_runs(runs_connection)
         distribution = osm_highway_distribution(tags_connection, "osm-run")
-        paths = osm_road_features(paths_connection, "osm-run")
+        paths = osm_road_paths(paths_connection, "osm-run")
 
         self.assertEqual(runs[0]["way_count"], 13)
         self.assertEqual(distribution[0]["highway"], "residential")
         self.assertEqual(
-            paths[0]["geometry"]["type"],
-            "LineString",
-        )
-        self.assertEqual(
-            paths[0]["geometry"]["coordinates"],
+            paths[0]["coordinates"],
             [[36.8, -1.2], [36.81, -1.21]],
         )
         self.assertEqual(paths_connection.parameters, ("osm-run",))

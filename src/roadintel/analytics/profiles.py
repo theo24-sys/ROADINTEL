@@ -239,7 +239,7 @@ def osm_run_quality_summary(
     return rows[0] if rows else None
 
 
-def osm_road_features(
+def osm_road_paths(
     connection: Any,
     run_id: str,
 ) -> list[dict[str, Any]]:
@@ -250,7 +250,7 @@ def osm_road_features(
         SELECT
             osm_way_id,
             highway,
-            ST_AsGeoJSON(geometry)::jsonb AS geometry
+            ST_AsGeoJSON(geometry)::jsonb -> 'coordinates' AS coordinates
         FROM {relation}
         WHERE run_id = %s
         ORDER BY osm_way_id

@@ -144,15 +144,12 @@ class DashboardConfigTests(unittest.TestCase):
                 {
                     "osm_way_id": 1,
                     "highway": "residential",
-                    "geometry": {
-                        "type": "LineString",
-                        "coordinates": [[36.8, -1.2], [36.81, -1.21]],
-                    },
+                    "coordinates": [[36.8, -1.2], [36.81, -1.21]],
                 },
                 {
                     "osm_way_id": 2,
                     "highway": "service",
-                    "geometry": None,
+                    "coordinates": None,
                 },
             ]
         )
