@@ -12,3 +12,4 @@ warehouse/dbt_packages/
 warehouse/logs/
 warehouse/target/
 .env
+.streamlit/secrets.toml

@@ -9,6 +9,7 @@ import pandas as pd
 import psycopg
 import streamlit as st
 from psycopg.rows import dict_row
+from streamlit.errors import StreamlitSecretNotFoundError
 
 from roadintel.analytics.profiles import (
     available_crash_coverage_variants,
@@ -20,10 +21,36 @@ from roadintel.analytics.profiles import (
 )
 
 
+def _setting(name: str, default: str | None = None) -> str | None:
+    value = os.environ.get(name)
+    if value is not None:
+        return value
+
+    try:
+        value = st.secrets.get(name, default)
+    except StreamlitSecretNotFoundError:
+        return default
+    return str(value) if value is not None else default
+
+
+def _licensed_coverage_enabled() -> bool:
+    value = (_setting("ROADINTEL_SHOW_LICENSED_COVERAGE", "false") or "")
+    normalized = value.strip().casefold()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off", ""}:
+        return False
+    raise ValueError(
+        "ROADINTEL_SHOW_LICENSED_COVERAGE must be a boolean value"
+    )
+
+
 def _load_profile(reader: Callable[[Any], Any]) -> Any | None:
-    database_url = os.environ.get("ROADINTEL_DATABASE_URL")
+    database_url = _setting("ROADINTEL_DATABASE_URL")
     if not database_url:
-        st.error("Set ROADINTEL_DATABASE_URL to your local PostGIS connection.")
+        st.error(
+            "Set ROADINTEL_DATABASE_URL in the environment or Streamlit secrets."
+        )
         return None
 
     try:
@@ -242,39 +269,53 @@ def main() -> None:
         "This dashboard does not estimate crash risk or identify hotspots."
     )
     st.warning(
-        "Crash-source coverage, national mortality, and OSM roads are shown "
-        "independently. No cross-source joins or risk rankings are performed."
+        "Data sources are shown independently. Licensed-source coverage is "
+        "disabled unless explicitly enabled. No cross-source joins or risk "
+        "rankings are performed."
     )
 
+    configured_schema = _setting("ROADINTEL_MARTS_SCHEMA")
+    if configured_schema is not None:
+        os.environ["ROADINTEL_MARTS_SCHEMA"] = configured_schema
     try:
         marts_schema()
     except ValueError as error:
         st.error(str(error))
         return
-    if not os.environ.get("ROADINTEL_DATABASE_URL"):
-        st.error("Set ROADINTEL_DATABASE_URL to your local PostGIS connection.")
+    if not _setting("ROADINTEL_DATABASE_URL"):
+        st.error(
+            "Set ROADINTEL_DATABASE_URL in the environment or Streamlit secrets."
+        )
+        return
+    try:
+        show_licensed_coverage = _licensed_coverage_enabled()
+    except ValueError as error:
+        st.error(str(error))
         return
 
-    indicator_tab, coverage_tab, osm_tab, method_tab = st.tabs(
-        [
-            "National indicator",
-            "Source-row coverage",
-            "OSM road inventory",
-            "Method & limitations",
-        ]
-    )
-    with indicator_tab:
+    tab_names = ["National indicator"]
+    if show_licensed_coverage:
+        tab_names.append("Source-row coverage")
+    tab_names.extend(["OSM road inventory", "Method & limitations"])
+    tabs = st.tabs(tab_names)
+
+    with tabs[0]:
         _render_indicator_profile()
-    with coverage_tab:
-        _render_crash_coverage_profile()
-    with osm_tab:
+
+    tab_index = 1
+    if show_licensed_coverage:
+        with tabs[tab_index]:
+            _render_crash_coverage_profile()
+        tab_index += 1
+
+    with tabs[tab_index]:
         _render_osm_profile()
-    with method_tab:
+    with tabs[tab_index + 1]:
         st.header("Responsible interpretation")
         st.markdown(
             """
             - The national indicator is annual and country-level; it does not identify crash locations.
-            - Licensed-source values are accepted input-row counts only. No event-level records or source files are exposed here.
+            - Licensed-source values are accepted input-row counts only. The coverage panel is disabled unless explicitly enabled; no event-level records or source files are exposed here.
             - OSM results describe the selected extract and are not crash exposure or risk.
             - Null observations remain missing; the dashboard never substitutes zero or interpolates gaps.
             - NASA POWER weather remains a separate local CSV profile because it has no database loader.

@@ -248,6 +248,20 @@ The default marts schema is `public_roadintel_marts`. If you configured another 
 
 See the [portfolio case study](docs/portfolio_report.md) for the project narrative, architecture, demo steps, and interpretation limits.
 
+### Deploying a public dashboard
+
+The dashboard can run on Streamlit Community Cloud and read from a hosted PostgreSQL/PostGIS database such as Supabase. The database must already contain the required marts; deploying the Streamlit app does not load data or run dbt. Enable PostGIS in Supabase, load only data approved for public display, and build the marts against that database.
+
+The root `requirements.txt` installs the project and its presentation dependency. In Streamlit Community Cloud, select this repository and branch, then set the main file to `src/roadintel/dashboard/app.py`. Add the connection settings in the app's secrets configuration:
+
+```toml
+ROADINTEL_DATABASE_URL = "postgresql://<read-only-user>:<password>@<host>:<port>/<database>?sslmode=require"
+ROADINTEL_MARTS_SCHEMA = "public_roadintel_marts"
+ROADINTEL_SHOW_LICENSED_COVERAGE = "false"
+```
+
+Use a dedicated database role with `SELECT` access only to the public marts required by the dashboard; do not use a Supabase service-role key or database owner credentials. Never commit secrets. The licensed-source coverage panel is disabled by default because public redistribution permission has not been established. To view it during a local, authorized session, explicitly set `$env:ROADINTEL_SHOW_LICENSED_COVERAGE = "true"` before launching Streamlit. Do not enable it online unless the source terms explicitly permit public sharing.
+
 OpenStreetMap data is licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Attribute **© OpenStreetMap contributors** and review the share-alike requirements before redistributing a derived database. See the [official copyright and license notice](https://www.openstreetmap.org/copyright), [Overpass API documentation](https://wiki.openstreetmap.org/wiki/Overpass_API), and [OSM API v0.6 map endpoint documentation](https://wiki.openstreetmap.org/wiki/API_v0.6#Map_Data).
 
 ## Analytics readiness
