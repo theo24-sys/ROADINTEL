@@ -23,7 +23,7 @@ from roadintel.analytics.profiles import (
     marts_schema,
     osm_highway_distribution,
     osm_inventory_runs,
-    osm_road_paths,
+    osm_road_features,
     osm_run_quality_summary,
 )
 
@@ -111,6 +111,41 @@ def _osm_road_style(highway: str) -> tuple[list[int], float]:
     }:
         return [123, 142, 153, 125], 0.8
     return [100, 119, 132, 150], 1.0
+
+
+def _osm_road_layers(roads: list[dict[str, Any]]) -> list[pdk.Layer]:
+    features_by_style: dict[
+        tuple[tuple[int, ...], float],
+        list[dict[str, Any]],
+    ] = {}
+    for road in roads:
+        if road["geometry"]:
+            color, width = _osm_road_style(str(road["highway"]))
+            feature = {
+                "type": "Feature",
+                "geometry": road["geometry"],
+                "properties": {
+                    "osm_way_id": road["osm_way_id"],
+                    "highway": road["highway"],
+                },
+            }
+            features_by_style.setdefault((tuple(color), width), []).append(feature)
+
+    return [
+        pdk.Layer(
+            "GeoJsonLayer",
+            data={"type": "FeatureCollection", "features": features},
+            get_line_color=list(color),
+            get_line_width=width,
+            line_width_units="pixels",
+            line_width_min_pixels=1,
+            filled=False,
+            stroked=True,
+            pickable=True,
+            auto_highlight=True,
+        )
+        for (color, width), features in features_by_style.items()
+    ]
 
 
 def _load_profile(reader: Callable[[Any], Any]) -> Any | None:
@@ -297,29 +332,15 @@ def _render_osm_profile() -> None:
         ),
     )
 
-    paths = _load_profile(
-        lambda connection: osm_road_paths(
+    roads = _load_profile(
+        lambda connection: osm_road_features(
             connection,
             str(selected_run["run_id"]),
         )
     )
-    if paths is None:
+    if roads is None:
         return
-    if paths:
-        paths_by_style: dict[
-            tuple[tuple[int, ...], float],
-            list[dict[str, Any]],
-        ] = {}
-        for row in paths:
-            if row["coordinates"]:
-                color, width = _osm_road_style(str(row["highway"]))
-                paths_by_style.setdefault((tuple(color), width), []).append(
-                    {
-                        "osm_way_id": row["osm_way_id"],
-                        "highway": row["highway"],
-                        "coordinates": row["coordinates"],
-                    }
-                )
+    if roads:
         south = float(selected_run["bbox_south"])
         west = float(selected_run["bbox_west"])
         north = float(selected_run["bbox_north"])
@@ -327,27 +348,17 @@ def _render_osm_profile() -> None:
         span = max(north - south, east - west)
         zoom = min(18.0, max(8.0, math.log2(360.0 / span) - 1.0))
         deck = pdk.Deck(
-            layers=[
-                pdk.Layer(
-                    "PathLayer",
-                    data=map_data,
-                    get_path="coordinates",
-                    get_color=list(color),
-                    get_width=width,
-                    width_units="pixels",
-                    width_min_pixels=1,
-                    pickable=True,
-                    auto_highlight=True,
-                )
-                for (color, width), map_data in paths_by_style.items()
-            ],
+            layers=_osm_road_layers(roads),
             initial_view_state=pdk.ViewState(
                 latitude=(south + north) / 2,
                 longitude=(west + east) / 2,
                 zoom=zoom,
             ),
             map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
-            tooltip={"text": "OSM way: {osm_way_id}\nHighway: {highway}"},
+            tooltip={
+                "text": "OSM way: {properties.osm_way_id}\n"
+                "Highway: {properties.highway}"
+            },
         )
         st.caption(
             "Road geometries from the selected OSM extract. This is a road "

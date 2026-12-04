@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from unittest.mock import patch
 
 import pandas as pd
+import pydeck as pdk
 
 from roadintel.dashboard.app import (
     _indicator_chart,
     _licensed_coverage_enabled,
+    _osm_road_layers,
     _osm_road_style,
     _render_sources_and_quality,
     _setting,
@@ -134,6 +137,35 @@ class DashboardConfigTests(unittest.TestCase):
         self.assertGreater(local_width, path_width)
         self.assertNotEqual(major_color, local_color)
         self.assertLess(path_color[3], major_color[3])
+
+    def test_osm_map_serializes_geometries_as_unfilled_geojson_lines(self) -> None:
+        layers = _osm_road_layers(
+            [
+                {
+                    "osm_way_id": 1,
+                    "highway": "residential",
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[36.8, -1.2], [36.81, -1.21]],
+                    },
+                },
+                {
+                    "osm_way_id": 2,
+                    "highway": "service",
+                    "geometry": None,
+                },
+            ]
+        )
+
+        serialized = json.loads(pdk.Deck(layers=layers).to_json())["layers"]
+
+        self.assertEqual(len(serialized), 1)
+        self.assertEqual(serialized[0]["@@type"], "GeoJsonLayer")
+        self.assertFalse(serialized[0]["filled"])
+        self.assertEqual(
+            serialized[0]["data"]["features"][0]["geometry"]["type"],
+            "LineString",
+        )
 
 
 if __name__ == "__main__":
